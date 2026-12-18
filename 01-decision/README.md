@@ -29,6 +29,56 @@ flowchart LR
 
 ---
 
+## Results (64 cases × 3 repeats = 192 decisions per router)
+
+Reference run `20261218T043756Z_live`: `gemini-3.8-flash` (thinking `LOW`, temperature 0) vs
+`gemini-decision-2`, enterprise endpoint `global`, sequential requests. See
+**[benchmark-results.md](benchmark-results.md)** for the full breakdown, error analysis and
+threats to validity.
+
+| Metric | A: Direct Gemini | B: ADK agent | C: Decision 2 |
+|---|---:|---:|---:|
+| Accuracy | 97.4% | **97.9%** | 96.9% |
+| Macro-F1 | 0.975 | **0.980** | 0.971 |
+| Latency p50 | 2,567 ms | 2,429 ms | **267 ms** |
+| Latency p95 | 9,776 ms | 7,928 ms | **319 ms** |
+| Latency p99 | 25,691 ms | 15,008 ms | **360 ms** |
+| Input tokens / decision | 516.5 | 551.5 | **422.4** |
+| Output tokens / decision | 21.2 | 20.7 | **0** |
+| Thinking tokens / decision | 63.2 | 69.8 | **0** |
+| Mean confidence | 0.962 *(self-reported)* | 0.965 *(self-reported)* | 0.924 *(calibrated probs)* |
+| Conf. when correct / wrong | 0.965 / 0.844 | 0.967 / 0.873 | 0.929 / 0.782 |
+| ECE / Brier | 0.028 / 0.021 | **0.028 / 0.018** | 0.049 / 0.033 |
+| Invalid outputs / API errors | 0 / 0 | 0 / 0 | 0 / 0 |
+| Est. cost per 192 decisions ⚠️ **provisional** | \$0.070 | \$0.075 | \$0.008 |
+
+> [!WARNING]
+> Cost figures use the **unverified** default pricing constants (`PRICE_*_PER_M`). Treat them as
+> provisional until they are checked against current Agent Platform list prices. Token counts
+> are measured.
+
+### Key findings
+
+- **Decision 2 achieved near-equivalent routing accuracy (96.9% vs 97.4–97.9%) with dramatically
+  lower latency and zero generated output tokens.** The gap is 1–2 decisions out of 192, all on
+  the same two ambiguous security-vs-tech-support cases.
+- **Latency:** about 10× faster at p50 and about 25–70× faster at p95/p99. Decision 2 stayed in a
+  tight 200–557 ms band, while the generative routers had multi-second tails (worst case 56 s).
+- **Tokens:** 0 output and 0 thinking tokens for Decision 2, versus about 84–90 per decision for
+  the generative routers, plus about 20% fewer input tokens.
+- **Determinism:** Decision 2 gave identical predictions on every repeat. The generative routers
+  each changed their answer on one case between repeats at temperature 0.
+- **ADK overhead is minor** for single-step routing (about 7% more input tokens, similar
+  accuracy). The generative decode step, not the framework, dominates latency.
+- **Calibration trade-off:** Decision 2's probabilities are conservative (slightly higher
+  ECE/Brier on this small set), but they show the widest correct-vs-wrong confidence gap and give
+  a full distribution over routes. This is useful input for confidence-gated escalation in
+  **05-human-approval**.
+- **Robustness:** all three routers were 100% on clear, multi-intent, noisy/multilingual and
+  adversarial/prompt-injection cases.
+
+---
+
 ## Layout
 
 ```text
