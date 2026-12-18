@@ -47,7 +47,7 @@ def _resolve_enterprise(default: bool = True) -> bool:
 @dataclass(frozen=True)
 class Settings:
     project_id: str = field(default_factory=lambda: os.getenv("GOOGLE_CLOUD_PROJECT", ""))
-    location: str = field(default_factory=lambda: os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"))
+    location: str = field(default_factory=lambda: os.getenv("GOOGLE_CLOUD_LOCATION", "global"))
     use_enterprise: bool = field(default_factory=_resolve_enterprise)
     api_key: str = field(default_factory=lambda: os.getenv("GOOGLE_API_KEY", ""))
 

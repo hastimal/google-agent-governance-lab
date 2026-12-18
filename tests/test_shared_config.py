@@ -15,6 +15,16 @@ def test_enterprise_default_true(clean_env):
     assert Settings().use_enterprise is True
 
 
+def test_default_location_is_global(monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLOUD_LOCATION", raising=False)
+    assert Settings().location == "global"
+
+
+def test_location_env_override(monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "us-central1")
+    assert Settings().location == "us-central1"
+
+
 @pytest.mark.parametrize("val,expected", [("true", True), ("false", False), ("0", False)])
 def test_enterprise_variable_is_primary(clean_env, val, expected):
     clean_env.setenv("GOOGLE_GENAI_USE_ENTERPRISE", val)
