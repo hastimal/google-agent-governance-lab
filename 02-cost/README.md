@@ -47,7 +47,7 @@ flowchart LR
 │   ├── ledger.py           # token accounting, thresholds, cost, latency
 │   ├── transports/
 │   │   ├── direct.py       # A: google-genai, enterprise endpoint, transient retries
-│   │   ├── gateway.py      # B: same request via Agent Gateway; 429 → BLOCKED (no retry)
+│   │   ├── gateway.py      # B: same request on the governed path (regional_endpoint | proxy_url); 429 → BLOCKED
 │   │   └── fake.py         # offline fake model + SimulatedBudgetTransport
 │   ├── runner.py           # modes × scenarios, output files
 │   ├── config.py           # COST_LAB_* settings
@@ -100,7 +100,9 @@ the following:
 |---|---|---|
 | `COST_LAB_MODEL` | `DECISION_LAB_GENERATIVE_MODEL` (`gemini-3.8-flash`) | Agent model |
 | `COST_LAB_THINKING_LEVEL` | `DECISION_LAB_THINKING_LEVEL` (`LOW`) | Same for A and B |
-| `COST_LAB_GATEWAY_URL` | — | **Required for live governed mode.** Address of the regional self-managed Agent Gateway |
+| `COST_LAB_GATEWAY_MODE` | `regional_endpoint` | Governed transport. `regional_endpoint`: standard regional model endpoint, with governance from the gateway binding on the network path. `proxy_url`: send requests to `COST_LAB_GATEWAY_URL` |
+| `COST_LAB_GATEWAY_REGION` | — | **Required for `regional_endpoint`.** The Agent Gateway's region (not `global`) |
+| `COST_LAB_GATEWAY_URL` | — | **`proxy_url` mode only.** An explicit https proxy/base URL, if your deployment provides one |
 | `COST_LAB_TOKEN_GROUP_HEADER` | `x-cost-lab-token-group` | Header that carries the scenario's `token_group`; the aggregation policy matches on it |
 | `COST_LAB_GATEWAY_HEADERS` | — | Extra static JSON headers for the gateway |
 | `COST_LAB_BUDGET_TOKENS` | unset | Overrides **every** scenario's `budget_tokens` (dry-run simulator and reporting only). Leave unset so per-scenario pools are used |
@@ -126,17 +128,32 @@ the following:
    gcloud alpha network-security token-budget-policies import cost-lab-budget \
      --source=02-cost/policies/token_budget_policy.yaml --location=REGION --project=PROJECT_ID
    ```
-3. **Find the gateway address** with
-   `gcloud network-services agent-gateways describe GATEWAY_NAME --location=REGION`, then set
-   `COST_LAB_GATEWAY_URL` in `.env`.
-4. **How a token group is selected:** the governed client sends
-   `x-cost-lab-token-group: <scenario token_group>`. The aggregation policy maps that header
-   to the token group, and the budget policy charges the pool for that group.
-5. **Expected enforcement:**
+3. **Choose the governed transport** (`COST_LAB_GATEWAY_MODE`):
+   - **`regional_endpoint`** (default): set `COST_LAB_GATEWAY_REGION` to the gateway's region.
+     The client calls the normal regional model endpoint, and governance applies only if that
+     traffic actually passes through the Agent Gateway binding.
+   - **`proxy_url`**: only if your deployment provides an explicit proxy/base URL. Set it as
+     `COST_LAB_GATEWAY_URL`.
+
+   Find the gateway and its region with `gcloud network-services agent-gateways list/describe`.
+   The lab does not read or hard-code any endpoint field from that output.
+4. **Agent-to-Anywhere gateways are default-deny.** In that mode you need an authorization
+   policy that lets the agent reach the Gemini endpoint. Otherwise requests fail with errors,
+   not 429s, before token policies apply.
+5. **How a token group is selected:** in both modes the governed client sends
+   `x-cost-lab-token-group: <scenario token_group>`. The `TokenAggregationPolicy` matches that
+   header and assigns the token group, and the `TokenBudgetPolicy` charges that group's pool.
+   Unmatched traffic falls into **`Default`**, which has no pool and is never blocked.
+6. **Expected enforcement:**
    - At 80% (`alertThreshold`) the gateway writes an alert log.
    - When a pool is exhausted (`dryRun: false`) it returns **HTTP 429**. The agent records
      `BLOCKED`, does not retry, and stops with `blocked_by_budget`.
    - Pools reset at the top of each UTC hour.
+7. **First live run must verify** that usage is attributed to the intended token group, not
+   `Default`, and that the governed `runaway` run ends with `blocked_by_budget`
+   (`enforced_by=agent_gateway`). A governed run that ends with `runaway_capped` means the
+   traffic was not governed. See the
+   [verification checklist](policies/README.md#6-first-governed-live-run-verification-checklist).
 
 Full walkthrough, verification commands and pool table:
 **[policies/README.md](policies/README.md)**. The lab never creates cloud resources.
@@ -158,7 +175,7 @@ python -m cost_lab run --dry-run --mode governed --scenario runaway --budget 300
 # Live ungoverned baseline
 python -m cost_lab run --mode ungoverned --scenario all
 
-# Live governed (requires COST_LAB_GATEWAY_URL and imported policies)
+# Live governed (requires imported policies + COST_LAB_GATEWAY_MODE/REGION or URL)
 python -m cost_lab run --mode governed --scenario runaway
 
 python -m cost_lab list-scenarios
@@ -215,7 +232,7 @@ counts in the dry run come from a character-based fake (about 4 characters per t
 
 ```bash
 pytest                    # offline: ledger, budget thresholds, scenarios, transports, CLI
-pytest -m live 02-cost    # live: ungoverned smoke; governed smoke runs only if COST_LAB_GATEWAY_URL is set
+pytest -m live 02-cost    # live: ungoverned smoke; governed smoke runs only if the governed transport config is valid
 ```
 
 ## Methodology notes

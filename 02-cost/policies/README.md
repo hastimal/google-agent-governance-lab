@@ -76,22 +76,61 @@ How a token group is chosen:
 If you change a group name, budget or header, update **all three**: `data/scenarios.yaml`,
 both policy YAML files, and `.env`. The scenario loader rejects duplicate token groups.
 
-## 4. Configure the client endpoint (`.env`)
-Get the gateway's client-facing address from the `describe` output in step 0. Check the
-current Agent Gateway docs for which field holds the address agents should call. Then set:
+## 4. Configure the governed transport (`.env`)
+
+The lab does **not** assume a particular gateway URL shape. Choose the mode that matches your
+deployment:
+
+| `COST_LAB_GATEWAY_MODE` | Client request goes to | Use when |
+|---|---|---|
+| `regional_endpoint` **(default)** | The standard regional enterprise model endpoint in `COST_LAB_GATEWAY_REGION` (normal `google-genai` client, no custom base URL) | The Agent Gateway binding applies governance on the network path from the agent's environment, for example an agent runtime or VPC whose egress goes through the gateway |
+| `proxy_url` | `COST_LAB_GATEWAY_URL`, set as `http_options.base_url` | Your deployment gives you an explicit proxy/base URL for the gateway |
 
 ```bash
-COST_LAB_GATEWAY_URL=https://YOUR-GATEWAY-ADDRESS
-# optional; default shown
-COST_LAB_TOKEN_GROUP_HEADER=x-cost-lab-token-group
-# optional extra static headers (JSON)
-# COST_LAB_GATEWAY_HEADERS={}
+# regional_endpoint (default)
+COST_LAB_GATEWAY_MODE=regional_endpoint
+COST_LAB_GATEWAY_REGION=us-central1        # the Agent Gateway's region; "global" is rejected
+
+# proxy_url: only if you actually have a proxy/base URL
+# COST_LAB_GATEWAY_MODE=proxy_url
+# COST_LAB_GATEWAY_URL=https://...          # https only
+
+# both modes
+COST_LAB_TOKEN_GROUP_HEADER=x-cost-lab-token-group   # default
+# COST_LAB_GATEWAY_HEADERS={}                       # optional extra static headers
 ```
 
-Mode B builds the same `google-genai` client as mode A, but with
-`http_options.base_url = COST_LAB_GATEWAY_URL` and the headers above. If your gateway is
-deployed as an HTTPS forward proxy instead, set `HTTPS_PROXY` for the governed run; `httpx`
-picks it up automatically.
+The configuration is checked before any client is built: unknown mode, missing region,
+`global` region, missing or non-https URL, and a URL set while in `regional_endpoint` mode are
+all rejected. `python -m cost_lab run --mode governed` exits with a clear error instead of
+silently running ungoverned.
+
+**Where to get the values.** Find the gateway and its region with
+`gcloud network-services agent-gateways list/describe`. The lab does **not** read or hard-code
+any particular field from the `describe` output. Which address, if any, agents should target
+depends on your gateway deployment; check the current Agent Gateway documentation for your
+setup. If your gateway works as an HTTPS forward proxy, you can also set `HTTPS_PROXY` for the
+governed run (`httpx` honours it) and keep `regional_endpoint`.
+
+> [!IMPORTANT]
+> **`regional_endpoint` only enforces when the traffic actually passes through the gateway.**
+> A run from a laptop that goes straight to the public regional endpoint is *not* governed. The
+> client can't detect this, so the first live run must prove it (see section 6).
+
+### Agent-to-Anywhere gateways: authorization is default-deny
+If your Agent Gateway is deployed in **Agent-to-Anywhere** (egress) mode, outbound traffic is
+**denied by default**. You need an authorization policy that allows the agent's identity to
+reach the Gemini model endpoint (for example the regional `aiplatform.googleapis.com` host).
+Without it, governed requests fail before token policies apply, typically with a 403 or a
+connection error rather than a 429. The lab records these as `error`, not `blocked_by_budget`.
+
+### How the token-group header is used
+The client adds `x-cost-lab-token-group: <scenario token_group>` to **every** governed request
+in **both** modes. The `TokenAggregationPolicy` rule
+`match.to.destination.headers[].headerField = x-cost-lab-token-group` assigns the request to
+that token group, and the pool for that group is charged. If the header doesn't reach the
+gateway's policy check, or doesn't match, the request falls into **`Default`**, which has no
+budget pool. Usage is then counted but never blocked.
 
 ## 5. Expected enforcement behaviour
 - **Within budget:** the request is forwarded to Gemini normally.
@@ -107,3 +146,15 @@ picks it up automatically.
   the same hour, wait for the reset or raise `maxTokens` and re-import.
 - **Testing without blocking:** set `dryRun: true` to get alert logs only (no 429). This is
   useful for checking token aggregation before you enable enforcement.
+
+## 6. First governed live run: verification checklist
+Do not treat the governed experiment as validated until all of these hold:
+1. **Routing:** the gateway's token-management telemetry or logs show requests from the run.
+2. **Attribution:** usage is attributed to the intended token group (e.g. `cost-lab-normal`)
+   and its pool, **not `Default`**. If it lands in `Default`, check that the header reaches the
+   gateway and matches the aggregation rule exactly.
+3. **Alert:** a token-management alert log appears when a pool passes 80%.
+4. **Enforcement:** the governed `runaway` (or `repetitive`) run ends with
+   `blocked_by_budget` and `enforced_by=agent_gateway` (HTTP 429). A run that ends with
+   `runaway_capped` in governed mode means traffic was **not** governed.
+5. **Isolation:** the other scenarios' pools were not charged by that run.

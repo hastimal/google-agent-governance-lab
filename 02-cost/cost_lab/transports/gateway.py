@@ -1,9 +1,9 @@
-"""Mode B — governed: the same Gemini request, routed through Google Agent Gateway.
+"""Mode B — governed: the same Gemini request, subject to Google Agent Gateway token policies.
 
-The gateway (self-managed, with a TokenAggregationPolicy + TokenBudgetPolicy)
-counts tokens per pool and returns HTTP 429 once the pool is exhausted. This
-transport does NOT enforce anything itself; it only routes traffic to the
-gateway and classifies the gateway's 429 as a budget block (no retry).
+The gateway (regional, self-managed, with a TokenAggregationPolicy + TokenBudgetPolicy)
+counts tokens per pool and returns HTTP 429 once the pool is exhausted. This transport does
+NOT enforce anything itself. It sends the request on the governed path with the token-group
+header, and treats the gateway's 429 as a budget block (no retry).
 """
 
 from __future__ import annotations
@@ -31,20 +31,54 @@ def is_budget_block(exc: Exception, status: int | None, treat_all_429: bool = Tr
     return any(h in msg for h in BUDGET_HINTS)
 
 
-def build_gateway_client(gateway_url: str, headers: dict[str, str], settings: Any) -> Any:
-    """google-genai client whose requests go to the Agent Gateway endpoint."""
-    if not gateway_url:
-        raise ValueError(
-            "COST_LAB_GATEWAY_URL is not set; governed live mode needs a self-managed "
-            "Agent Gateway endpoint (see 02-cost/policies/README.md)"
-        )
+GATEWAY_MODES = ("regional_endpoint", "proxy_url")
+
+
+def validate_gateway_config(mode: str, gateway_url: str, region: str) -> None:
+    """Raise ``ValueError`` with an actionable message if governed config is unusable."""
+    if mode not in GATEWAY_MODES:
+        raise ValueError(f"COST_LAB_GATEWAY_MODE={mode!r} is invalid; use one of {GATEWAY_MODES}")
+    if mode == "regional_endpoint":
+        if not region or region == "global":
+            raise ValueError(
+                "COST_LAB_GATEWAY_MODE=regional_endpoint needs COST_LAB_GATEWAY_REGION set to the "
+                "Agent Gateway's region (e.g. us-central1); the global endpoint is not routed "
+                "through a regional gateway")
+        if gateway_url:
+            raise ValueError(
+                "COST_LAB_GATEWAY_URL is set but COST_LAB_GATEWAY_MODE=regional_endpoint ignores "
+                "it; unset it, or use COST_LAB_GATEWAY_MODE=proxy_url")
+    else:
+        if not gateway_url:
+            raise ValueError(
+                "COST_LAB_GATEWAY_MODE=proxy_url needs COST_LAB_GATEWAY_URL (an explicit "
+                "proxy/base URL for your gateway deployment)")
+        if not gateway_url.startswith("https://"):
+            raise ValueError("COST_LAB_GATEWAY_URL must be an https:// URL")
+
+
+def build_gateway_client(mode: str, gateway_url: str, region: str, headers: dict[str, str],
+                         settings: Any) -> Any:
+    """google-genai client for governed traffic.
+
+    - ``regional_endpoint``: the standard regional enterprise model endpoint for the gateway's
+      region. Governance comes from the Agent Gateway binding on the network path. The client
+      does not change the URL, it only adds the token-group header.
+    - ``proxy_url``: requests are sent to ``gateway_url`` (``http_options.base_url``).
+    """
+    validate_gateway_config(mode, gateway_url, region)
     from google import genai
     from google.genai import types
 
+    if mode == "regional_endpoint":
+        return genai.Client(
+            enterprise=True, project=settings.project_id, location=region,
+            http_options=types.HttpOptions(headers=headers or None),
+        )
     return genai.Client(
         enterprise=True,
         project=settings.project_id,
-        location=settings.location,
+        location=region or settings.location,
         http_options=types.HttpOptions(base_url=gateway_url, headers=headers or None),
     )
 

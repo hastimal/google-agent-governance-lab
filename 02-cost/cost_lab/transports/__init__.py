@@ -44,10 +44,12 @@ def build_transport(mode: str, cfg: CostSettings, *, dry_run: bool = False,
     from .gateway import GatewayTransport, build_gateway_client
 
     headers = gateway_headers(cfg, token_group)
-    gw_client = client or build_gateway_client(cfg.gateway_url, headers, cfg.base)
+    gw_client = client or build_gateway_client(cfg.gateway_mode, cfg.gateway_url,
+                                               cfg.gateway_region, headers, cfg.base)
     t = GatewayTransport(gw_client, cfg.model, cfg.thinking_level,
                          max_retries=cfg.transport_retries, timeout_s=cfg.timeout_s)
     t.token_group = token_group
+    t.gateway_mode = cfg.gateway_mode
     return t
 
 

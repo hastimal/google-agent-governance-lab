@@ -74,7 +74,9 @@ def run_matrix(scenarios: Sequence[Scenario], modes: Sequence[str], cfg: CostSet
             "thinking_level": cfg.thinking_level or "model-default",
             "location": cfg.base.location,
             "enterprise": cfg.base.use_enterprise,
-            "gateway_configured": bool(cfg.gateway_url),
+            "gateway_mode": cfg.gateway_mode,
+            "gateway_region": cfg.gateway_region or None,
+            "gateway_url_set": bool(cfg.gateway_url),
         },
         "limits": {
             "budget_override": cfg.budget_override,

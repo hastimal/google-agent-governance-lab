@@ -85,10 +85,15 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         print(f"error: unknown scenario/mode: {unknown}", file=sys.stderr)
         return 2
-    if "governed" in modes and not args.dry_run and not cfg.gateway_url:
-        print("error: governed live mode needs COST_LAB_GATEWAY_URL "
-              "(see 02-cost/policies/README.md), or use --dry-run", file=sys.stderr)
-        return 2
+    if "governed" in modes and not args.dry_run:
+        from .transports.gateway import validate_gateway_config
+
+        try:
+            validate_gateway_config(cfg.gateway_mode, cfg.gateway_url, cfg.gateway_region)
+        except ValueError as exc:
+            print(f"error: governed live mode: {exc} (see 02-cost/policies/README.md), "
+                  "or use --dry-run", file=sys.stderr)
+            return 2
 
     state = {"budget": None}
 

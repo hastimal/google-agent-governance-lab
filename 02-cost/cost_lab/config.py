@@ -41,7 +41,14 @@ class CostSettings:
     thinking_level: str = field(default_factory=lambda: os.getenv(
         "COST_LAB_THINKING_LEVEL", get_settings().thinking_level).strip().upper())
 
-    # Agent Gateway (mode B). The governed client sends Gemini traffic to this base URL.
+    # Agent Gateway (mode B).
+    #   regional_endpoint (default): standard regional model endpoint in the gateway's region;
+    #     enforcement comes from the Agent Gateway binding on the network path.
+    #   proxy_url: send requests to COST_LAB_GATEWAY_URL (only if your deployment exposes one).
+    gateway_mode: str = field(default_factory=lambda: os.getenv(
+        "COST_LAB_GATEWAY_MODE", "regional_endpoint").strip().lower())
+    gateway_region: str = field(default_factory=lambda: os.getenv(
+        "COST_LAB_GATEWAY_REGION", "").strip())
     gateway_url: str = field(default_factory=lambda: os.getenv("COST_LAB_GATEWAY_URL", "").strip())
     gateway_headers: dict[str, str] = field(default_factory=_headers)
     # Request header the TokenAggregationPolicy matches to assign a token group.

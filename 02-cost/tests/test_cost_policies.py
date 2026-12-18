@@ -67,11 +67,11 @@ def test_each_scenario_has_own_group_and_pool(scenarios, cfg):
 def test_governed_client_sends_scenario_token_group(scenarios, cfg, monkeypatch):
     import cost_lab.transports.gateway as gw
 
-    cfg = dataclasses.replace(cfg, gateway_url="https://gw.example",
+    cfg = dataclasses.replace(cfg, gateway_region="us-central1",
                               gateway_headers={"x-extra": "1"})
     captured = {}
     monkeypatch.setattr(gw, "build_gateway_client",
-                        lambda url, headers, base: captured.update(headers) or SimpleNamespace())
+                        lambda mode, url, region, headers, base: captured.update(headers) or SimpleNamespace())
     t = build_transport("governed", cfg, token_group=scenarios["retry_loop"].token_group)
     assert captured == {"x-extra": "1", "x-cost-lab-token-group": "cost-lab-retry"}
     assert t.token_group == "cost-lab-retry"

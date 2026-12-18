@@ -33,7 +33,11 @@ def test_cli_budget_override(tmp_path, capsys):
 
 
 def test_cli_governed_live_requires_gateway(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("COST_LAB_GATEWAY_URL", raising=False)
+    for k in ("COST_LAB_GATEWAY_URL", "COST_LAB_GATEWAY_REGION", "COST_LAB_GATEWAY_MODE"):
+        monkeypatch.delenv(k, raising=False)
+    assert main(["run", "--mode", "governed", "--out", str(tmp_path)]) == 2
+    assert "COST_LAB_GATEWAY_REGION" in capsys.readouterr().err  # default regional_endpoint
+    monkeypatch.setenv("COST_LAB_GATEWAY_MODE", "proxy_url")
     assert main(["run", "--mode", "governed", "--out", str(tmp_path)]) == 2
     assert "COST_LAB_GATEWAY_URL" in capsys.readouterr().err
 

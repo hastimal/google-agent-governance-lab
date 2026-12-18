@@ -9,7 +9,12 @@ from cost_lab.transports import build_transport
 from cost_lab.transports.base import BLOCKED, ERROR, OK
 from cost_lab.transports.direct import DirectTransport, error_status
 from cost_lab.transports.fake import FakeTransport, SimulatedBudgetTransport
-from cost_lab.transports.gateway import GatewayTransport, build_gateway_client, is_budget_block
+from cost_lab.transports.gateway import (
+    GatewayTransport,
+    build_gateway_client,
+    is_budget_block,
+    validate_gateway_config,
+)
 
 
 class ApiErr(Exception):
@@ -95,21 +100,81 @@ def test_error_status_variants():
     assert error_status(Exception()) is None
 
 
-def test_build_gateway_client_requires_url():
-    with pytest.raises(ValueError, match="COST_LAB_GATEWAY_URL"):
-        build_gateway_client("", {}, SimpleNamespace(project_id="p", location="global"))
+BASE = SimpleNamespace(project_id="p", location="global")
 
 
-def test_build_gateway_client_routes_base_url(monkeypatch):
+@pytest.fixture
+def fake_genai(monkeypatch):
     from google import genai
 
     captured = {}
     monkeypatch.setattr(genai, "Client", lambda **kw: captured.update(kw) or "client")
-    build_gateway_client("https://gw.example", {"x-agent-id": "cost-lab-agent"},
-                         SimpleNamespace(project_id="p", location="global"))
-    assert captured["enterprise"] is True
-    assert captured["http_options"].base_url == "https://gw.example"
-    assert captured["http_options"].headers == {"x-agent-id": "cost-lab-agent"}
+    return captured
+
+
+def test_regional_endpoint_mode_uses_gateway_region_no_base_url(fake_genai):
+    hdr = {"x-cost-lab-token-group": "cost-lab-runaway"}
+    build_gateway_client("regional_endpoint", "", "us-central1", hdr, BASE)
+    assert fake_genai["enterprise"] is True and fake_genai["location"] == "us-central1"
+    assert fake_genai["http_options"].base_url is None, "must use the standard regional endpoint"
+    assert fake_genai["http_options"].headers == hdr
+
+
+def test_proxy_url_mode_routes_base_url(fake_genai):
+    hdr = {"x-cost-lab-token-group": "cost-lab-normal"}
+    build_gateway_client("proxy_url", "https://gw.example", "us-central1", hdr, BASE)
+    assert fake_genai["http_options"].base_url == "https://gw.example"
+    assert fake_genai["http_options"].headers == hdr
+    assert fake_genai["location"] == "us-central1"
+
+
+@pytest.mark.parametrize("mode,url,region,match", [
+    ("regional_endpoint", "", "", "COST_LAB_GATEWAY_REGION"),
+    ("regional_endpoint", "", "global", "COST_LAB_GATEWAY_REGION"),
+    ("regional_endpoint", "https://gw.example", "us-central1", "ignores"),
+    ("proxy_url", "", "us-central1", "COST_LAB_GATEWAY_URL"),
+    ("proxy_url", "http://insecure", "", "https://"),
+    ("magic", "", "us-central1", "invalid"),
+])
+def test_gateway_config_validation(mode, url, region, match, fake_genai):
+    with pytest.raises(ValueError, match=match):
+        validate_gateway_config(mode, url, region)
+    with pytest.raises(ValueError):
+        build_gateway_client(mode, url, region, {}, BASE)
+    assert fake_genai == {}, "no client may be built from invalid config"
+
+
+@pytest.mark.parametrize("mode,url,region", [
+    ("regional_endpoint", "", "us-central1"),
+    ("proxy_url", "https://gw.example", ""),
+])
+def test_gateway_config_valid(mode, url, region):
+    validate_gateway_config(mode, url, region)
+
+
+def test_gateway_mode_env(monkeypatch):
+    monkeypatch.delenv("COST_LAB_GATEWAY_MODE", raising=False)
+    assert CostSettings().gateway_mode == "regional_endpoint"
+    monkeypatch.setenv("COST_LAB_GATEWAY_MODE", "PROXY_URL")
+    monkeypatch.setenv("COST_LAB_GATEWAY_REGION", "europe-west4")
+    s = CostSettings()
+    assert s.gateway_mode == "proxy_url" and s.gateway_region == "europe-west4"
+
+
+def test_factory_governed_both_modes_send_token_group(cfg, monkeypatch):
+    import dataclasses
+
+    import cost_lab.transports.gateway as gw
+
+    calls = []
+    monkeypatch.setattr(gw, "build_gateway_client",
+                        lambda *a: calls.append(a) or SimpleNamespace())
+    for c in (dataclasses.replace(cfg, gateway_region="us-central1"),
+              dataclasses.replace(cfg, gateway_mode="proxy_url", gateway_url="https://gw.example")):
+        t = build_transport("governed", c, token_group="cost-lab-retry")
+        assert t.gateway_mode == c.gateway_mode
+    assert [a[0] for a in calls] == ["regional_endpoint", "proxy_url"]
+    assert all(a[3]["x-cost-lab-token-group"] == "cost-lab-retry" for a in calls)
 
 
 def test_factory(cfg):

@@ -19,9 +19,13 @@ def test_live_ungoverned_normal(scenarios):
 
 def test_live_governed_gateway_reachable(scenarios):
     cfg = CostSettings()
-    if not cfg.gateway_url:
-        pytest.skip("COST_LAB_GATEWAY_URL not set")
-    t = build_transport("governed", cfg)
+    from cost_lab.transports.gateway import validate_gateway_config
+
+    try:
+        validate_gateway_config(cfg.gateway_mode, cfg.gateway_url, cfg.gateway_region)
+    except ValueError as exc:
+        pytest.skip(f"governed gateway not configured: {exc}")
+    t = build_transport("governed", cfg, token_group=scenarios["normal"].token_group)
     call = t.generate("Respond with JSON {\"ok\": true}.", "ping")
     # Either allowed (pool has budget) or blocked by the gateway — both prove routing works.
     assert call.status in ("ok", "blocked"), call.error
