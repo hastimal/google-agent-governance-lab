@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Env file
+.env
+
+# macOS
+.DS_Store
+
+# 01-decision benchmark outputs
+01-decision/results/*
+!01-decision/results/.gitkeep
