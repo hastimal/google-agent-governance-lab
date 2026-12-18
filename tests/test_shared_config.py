@@ -11,6 +11,11 @@ def clean_env(monkeypatch):
     return monkeypatch
 
 
+def test_api_key_not_in_repr():
+    s = Settings(api_key="SECRET-KEY-123")
+    assert "SECRET-KEY-123" not in repr(s)
+
+
 def test_enterprise_default_true(clean_env):
     assert Settings().use_enterprise is True
 
