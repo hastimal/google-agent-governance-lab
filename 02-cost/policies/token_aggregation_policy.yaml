@@ -1,0 +1,18 @@
+# TokenAggregationPolicy for 02-cost (TEMPLATE: illustrative, so verify the schema in current docs).
+#
+# Counts input / output / cached / reasoning tokens for traffic through the gateway
+# and assigns the experiment agent's traffic to the "cost-lab-agent" token group,
+# which the TokenBudgetPolicy pool references. Group assignment below keys on the
+# request header the governed client sends (COST_LAB_GATEWAY_HEADERS in .env).
+#
+#   gcloud alpha network-security token-aggregation-policies import cost-lab-aggregation \
+#     --location=LOCATION --project=PROJECT_ID --source=token_aggregation_policy.yaml
+target:
+  resources:
+    - "//networkservices.googleapis.com/projects/PROJECT_ID/locations/LOCATION/agentGateways/GATEWAY_NAME"
+aggregationRules:
+  - tokenGroup: "cost-lab-agent"
+    match:
+      requestHeaders:
+        - name: "x-agent-id"
+          value: "cost-lab-agent"
