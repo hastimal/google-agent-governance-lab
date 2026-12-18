@@ -93,6 +93,7 @@ def run_benchmark(routers: Sequence[Router], cases: Sequence[EvalCase], *, repea
             "generative_model": s.generative_model,
             "adk_model": s.adk_model,
             "decision_model": s.decision_model,
+            "thinking_level": s.thinking_level or "model-default",
         },
         "pricing_usd_per_m": {
             "generative_input": s.price_generative_input,

@@ -14,6 +14,7 @@ from shared.schemas import Route, RoutingDecision, TokenUsage
 
 from ..prompts import generative_system_prompt
 from .base import Router, parse_route_json
+from .generative import thinking_config
 
 APP_NAME = "decision_lab_adk_router"
 USER_ID = "benchmark"
@@ -22,9 +23,12 @@ USER_ID = "benchmark"
 class AdkRouter(Router):
     name = "adk"
 
-    def __init__(self, routes: list[Route], model: str, runner: Any | None = None):
+    def __init__(self, routes: list[Route], model: str, runner: Any | None = None,
+                 thinking_level: str | None = None):
         super().__init__(routes)
         self.model = model
+        self.thinking_level = thinking_level or None
+        self._thinking = thinking_config(thinking_level)
         self.runner = runner or self._build_runner()
 
     def _build_runner(self) -> Any:
@@ -43,7 +47,9 @@ class AdkRouter(Router):
             description="Routes customer messages to one specialist agent or tool.",
             instruction=generative_system_prompt(self.routes),
             output_schema=RouteChoice,
-            generate_content_config=types.GenerateContentConfig(temperature=0.0),
+            generate_content_config=types.GenerateContentConfig(
+                temperature=0.0, thinking_config=self._thinking
+            ),
             disallow_transfer_to_parent=True,
             disallow_transfer_to_peers=True,
         )

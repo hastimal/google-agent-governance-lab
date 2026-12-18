@@ -133,6 +133,41 @@ def test_adk_router_uses_fresh_session_per_query(routes):
     assert len(set(ids)) == 2
 
 
+def test_thinking_level_applied_to_generative(routes):
+    models = FakeModels('{"route": "refund_tool", "confidence": 0.9}')
+    GenerativeRouter(routes, SimpleNamespace(models=models), "m", thinking_level="low").route("x")
+    assert models.calls[0]["config"].thinking_config.thinking_level.value == "LOW"
+
+
+def test_no_thinking_level_means_model_default(routes):
+    models = FakeModels('{"route": "refund_tool", "confidence": 0.9}')
+    GenerativeRouter(routes, SimpleNamespace(models=models), "m").route("x")
+    assert models.calls[0]["config"].thinking_config is None
+
+
+def test_invalid_thinking_level_rejected(routes):
+    with pytest.raises(ValueError):
+        GenerativeRouter(routes, SimpleNamespace(models=None), "m", thinking_level="TURBO")
+
+
+def test_adk_and_generative_share_thinking_config(routes):
+    pytest.importorskip("google.adk")
+    adk = AdkRouter(routes, model="m", thinking_level="LOW")
+    gen = GenerativeRouter(routes, SimpleNamespace(models=None), "m", thinking_level="LOW")
+    cfg = adk.runner.agent.generate_content_config
+    assert cfg.thinking_config == gen._thinking
+    assert cfg.thinking_config.thinking_level.value == "LOW"
+
+
+def test_build_router_uses_env_thinking_level(routes, monkeypatch):
+    from decision_lab.routers import build_router
+    from shared.config import Settings
+
+    monkeypatch.setenv("DECISION_LAB_THINKING_LEVEL", "low")
+    r = build_router("generative", routes, settings=Settings(), client=SimpleNamespace())
+    assert r.thinking_level == "LOW"
+
+
 def test_adk_router_builds_real_agent(routes):
     """Constructs a real ADK LlmAgent + runner (no network call)."""
     pytest.importorskip("google.adk")

@@ -86,6 +86,7 @@ gcloud services enable aiplatform.googleapis.com
 | `GOOGLE_GENAI_USE_VERTEXAI` | `true` | `false` → Gemini Developer API with `GOOGLE_API_KEY` |
 | `DECISION_LAB_GENERATIVE_MODEL` | `gemini-3.8-flash` | Router A model |
 | `DECISION_LAB_ADK_MODEL` | = generative model | Router B model |
+| `DECISION_LAB_THINKING_LEVEL` | `LOW` | Thinking level applied **identically** to A and B (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`; empty = model default). Not applicable to C (no generation). |
 | `DECISION_LAB_DECISION_MODEL` | `gemini-decision-2` | Router C model |
 | `DECISION_LAB_TIMEOUT_S` | `60` | Per-request timeout |
 | `PRICE_*_PER_M` | see `.env.example` | USD/1M tokens used for cost estimates. **Check these against current list prices.** |
@@ -152,6 +153,7 @@ pytest -m live         # real API smoke test per router (needs credentials)
 
 - **Same information for every router**: all three get the same route descriptions and the same
   task rules (`prompts.py`). Only the decision mechanism differs.
+- **Same reasoning budget for A and B**: both use the same `ThinkingConfig` (`DECISION_LAB_THINKING_LEVEL`, default `LOW`), and it is recorded in `summary.json`. Thinking tokens are reported separately and counted in cost. Try `MINIMAL` vs `HIGH` to see the latency/accuracy trade-off.
 - **Determinism**: A and B use `temperature=0`. Use `--repeats` to measure run-to-run variance.
 - **Latency is measured from the client**, so it includes network time. Run from a VM in the same
   region for numbers close to production, and keep `--concurrency 1`.

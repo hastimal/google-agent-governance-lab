@@ -50,6 +50,12 @@ class Settings:
         default_factory=lambda: os.getenv("DECISION_LAB_DECISION_MODEL", "gemini-decision-2")
     )
 
+    # Thinking level for generative routers (A and B). MINIMAL|LOW|MEDIUM|HIGH;
+    # empty string = model default. Applied identically to both for a fair comparison.
+    thinking_level: str = field(
+        default_factory=lambda: os.getenv("DECISION_LAB_THINKING_LEVEL", "LOW").strip().upper()
+    )
+
     # Runtime
     request_timeout_s: float = field(default_factory=lambda: _env_float("DECISION_LAB_TIMEOUT_S", 60.0))
 

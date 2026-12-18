@@ -24,7 +24,7 @@ def build_router(name: str, routes: list[Route], settings: Settings | None = Non
     if name == "adk":
         from .adk_router import AdkRouter
 
-        return AdkRouter(routes, model=s.adk_model)
+        return AdkRouter(routes, model=s.adk_model, thinking_level=s.thinking_level)
 
     if client is None:
         from shared.genai_client import build_client
@@ -33,7 +33,8 @@ def build_router(name: str, routes: list[Route], settings: Settings | None = Non
     if name == "generative":
         from .generative import GenerativeRouter
 
-        return GenerativeRouter(routes, client, s.generative_model, s.request_timeout_s)
+        return GenerativeRouter(routes, client, s.generative_model, s.request_timeout_s,
+                                thinking_level=s.thinking_level)
     from .decision2 import DecisionRouter
 
     return DecisionRouter(routes, client, s.decision_model, s.request_timeout_s)

@@ -21,14 +21,35 @@ def usage_from_generate(resp: Any) -> TokenUsage:
     )
 
 
+VALID_THINKING_LEVELS = ("MINIMAL", "LOW", "MEDIUM", "HIGH")
+
+
+def thinking_config(level: str | None) -> Any:
+    """Return a ``types.ThinkingConfig`` for ``level`` or ``None`` for model default.
+
+    Shared by the direct (A) and ADK (B) routers so both run with identical settings.
+    """
+    if not level:
+        return None
+    level = level.strip().upper()
+    if level not in VALID_THINKING_LEVELS:
+        raise ValueError(f"invalid thinking level {level!r}; use one of {VALID_THINKING_LEVELS}")
+    from google.genai import types
+
+    return types.ThinkingConfig(thinking_level=level)
+
+
 class GenerativeRouter(Router):
     name = "generative"
 
-    def __init__(self, routes: list[Route], client: Any, model: str, timeout_s: float = 60.0):
+    def __init__(self, routes: list[Route], client: Any, model: str, timeout_s: float = 60.0,
+                 thinking_level: str | None = None):
         super().__init__(routes)
         self.client = client
         self.model = model
         self.timeout_s = timeout_s
+        self.thinking_level = thinking_level or None
+        self._thinking = thinking_config(thinking_level)
         self.system_prompt = generative_system_prompt(routes)
 
     def _config(self) -> Any:
@@ -37,6 +58,7 @@ class GenerativeRouter(Router):
         return types.GenerateContentConfig(
             system_instruction=self.system_prompt,
             temperature=0.0,
+            thinking_config=self._thinking,
             response_mime_type="application/json",
             response_schema={
                 "type": "OBJECT",
