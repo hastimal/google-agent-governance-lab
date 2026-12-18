@@ -1,5 +1,7 @@
 # 01 — Decision: Generative Routing vs ADK Agent vs Gemini Decision 2
 
+> 📝 **Published article:** [I Replaced LLM Calls Inside an AI Agent with Gemini Decision 2 — Here’s What Happened](https://dev.to/hjangid/i-replaced-llm-calls-inside-an-ai-agent-with-gemini-decision-2-heres-what-happened-4ol7)
+
 > **Question:** What happens when you replace the "normal LLM call" that sits inside an AI agent's
 > routing / tool-selection step with a specialized decision model?
 

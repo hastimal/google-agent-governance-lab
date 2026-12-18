@@ -6,19 +6,21 @@ A hands-on lab for experimenting with production AI-agent governance on Google C
 
 ## Modules
 
-1. **01-decision** — Compare generative LLM routing with Gemini Decision 2.
+1. **01-decision** — Compare generative LLM routing with Gemini Decision 2. ✅ Complete · 📝 [Published article](https://dev.to/hjangid/i-replaced-llm-calls-inside-an-ai-agent-with-gemini-decision-2-heres-what-happened-4ol7) · [Benchmark results](01-decision/benchmark-results.md)
 2. **02-cost** — Add token aggregation and token budget controls with Agent Gateway.
 3. **03-control** — Add semantic/tool governance policies for agent actions.
 4. **04-observability** — Capture decisions, policy outcomes, latency, token usage, and traces.
 5. **05-human-approval** — Add confidence-aware escalation and human approval gates.
 
-## Planned article series
+## Article series
 
-1. **I Replaced LLM Calls Inside an AI Agent with Gemini Decision 2 — Here’s What Happened**
-2. **Your AI Agent Has a Credit Card: Preventing Runaway Token Spend with Google Agent Gateway**
-3. **Can an AI Agent Know When NOT to Act? Building Governed AI Agents with Google Agent Gateway**
-4. **Can You Observe Why an AI Agent Made a Decision?**
-5. **When Should an AI Agent Ask a Human? Building Confidence-Aware Approval Gates**
+| # | Module | Article | Status |
+|---|--------|---------|--------|
+| 1 | [01-decision](01-decision/) | [I Replaced LLM Calls Inside an AI Agent with Gemini Decision 2 — Here’s What Happened](https://dev.to/hjangid/i-replaced-llm-calls-inside-an-ai-agent-with-gemini-decision-2-heres-what-happened-4ol7) | ✅ Published |
+| 2 | 02-cost | Your AI Agent Has a Credit Card: Preventing Runaway Token Spend with Google Agent Gateway | Planned |
+| 3 | 03-control | Can an AI Agent Know When NOT to Act? Building Governed AI Agents with Google Agent Gateway | Planned |
+| 4 | 04-observability | Can You Observe Why an AI Agent Made a Decision? | Planned |
+| 5 | 05-human-approval | When Should an AI Agent Ask a Human? Building Confidence-Aware Approval Gates | Planned |
 
 ## Branch strategy
 
