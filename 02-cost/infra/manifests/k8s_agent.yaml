@@ -1,0 +1,18 @@
+# Kubernetes identity for the governed agent workload. Rendered by setup_gateway.sh.
+# Egress wiring from GKE to the SWP / Agent Gateway (e.g. GKE ambient networking egress
+# policy) is deployment-specific and Preview; it is NOT applied automatically. See
+# infra/README.md "GKE egress wiring".
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${K8S_NAMESPACE}
+  labels:
+    lab: cost-lab
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ${K8S_SA}
+  namespace: ${K8S_NAMESPACE}
+  labels:
+    lab: cost-lab

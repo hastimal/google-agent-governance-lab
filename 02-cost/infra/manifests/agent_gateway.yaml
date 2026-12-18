@@ -1,0 +1,13 @@
+# SELF-MANAGED Agent Gateway backed by the Secure Web Proxy above.
+# Token management policies require selfManaged (a googleManaged gateway is NOT supported).
+# Rendered by setup_gateway.sh (envsubst); imported with `gcloud beta network-services
+# agent-gateways import`. Preview API: verify `protocols` for model (LLM) traffic against
+# current docs; the documented sample uses MCP.
+name: ${GATEWAY_NAME}
+protocols:
+  - MCP
+registries:
+  - "//agentregistry.googleapis.com/projects/${PROJECT_ID}/locations/${REGION}"
+selfManaged:
+  resourceUris:
+    - "projects/${PROJECT_ID}/locations/${REGION}/gateways/${SWP_NAME}"

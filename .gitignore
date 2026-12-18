@@ -235,3 +235,7 @@ __marimo__/
 # 02-cost experiment outputs
 02-cost/results/*
 !02-cost/results/.gitkeep
+
+# 02-cost infra: rendered manifests and lab-created resource state
+02-cost/infra/.build/
+02-cost/infra/.state/

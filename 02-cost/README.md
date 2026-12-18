@@ -53,7 +53,8 @@ flowchart LR
 │   ├── config.py           # COST_LAB_* settings
 │   └── cli.py              # python -m cost_lab ...
 ├── data/scenarios.yaml     # the four scenarios
-├── policies/               # Agent Gateway policy templates + setup guide
+├── infra/                  # setup/verify/teardown scripts + manifests (Agent Gateway, SWP, GKE)
+├── policies/               # token policy templates + reference/troubleshooting guide
 ├── results/                # run outputs (git-ignored)
 └── tests/                  # offline tests + `live` smoke tests
 shared/gemini.py            # thinking config, usage extraction, cost (reusable)
@@ -114,49 +115,50 @@ the following:
 ### Agent Gateway setup (governed mode)
 
 > [!WARNING]
-> The governed experiment has **not yet been validated** against a real Agent Gateway. The
-> policy files follow the documented schemas, but they have not been imported or exercised yet.
+> The governed experiment has **not yet been validated** against a real Agent Gateway, and the
+> infrastructure scripts have not yet been run end to end. Agent Gateway and token management
+> are Preview APIs.
 
-1. **Prerequisite:** a **regional, self-managed Agent Gateway** (Secure Web Proxy). Policies
-   must be in the gateway's project and region. Each project can have one aggregation policy
-   and one budget policy, and they can't be combined with Model Armor.
-2. **Create the policies in order: `TokenAggregationPolicy` first, then
-   `TokenBudgetPolicy`.**
-   ```bash
-   gcloud alpha network-security token-aggregation-policies import cost-lab-aggregation \
-     --source=02-cost/policies/token_aggregation_policy.yaml --location=REGION --project=PROJECT_ID
-   gcloud alpha network-security token-budget-policies import cost-lab-budget \
-     --source=02-cost/policies/token_budget_policy.yaml --location=REGION --project=PROJECT_ID
-   ```
-3. **Choose the governed transport** (`COST_LAB_GATEWAY_MODE`):
-   - **`regional_endpoint`** (default): set `COST_LAB_GATEWAY_REGION` to the gateway's region.
-     The client calls the normal regional model endpoint, and governance applies only if that
-     traffic actually passes through the Agent Gateway binding.
-   - **`proxy_url`**: only if your deployment provides an explicit proxy/base URL. Set it as
-     `COST_LAB_GATEWAY_URL`.
+**The primary path is script-based** (see [infra/README.md](infra/README.md)):
 
-   Find the gateway and its region with `gcloud network-services agent-gateways list/describe`.
-   The lab does not read or hard-code any endpoint field from that output.
-4. **Agent-to-Anywhere gateways are default-deny.** In that mode you need an authorization
-   policy that lets the agent reach the Gemini endpoint. Otherwise requests fail with errors,
-   not 429s, before token policies apply.
-5. **How a token group is selected:** in both modes the governed client sends
-   `x-cost-lab-token-group: <scenario token_group>`. The `TokenAggregationPolicy` matches that
-   header and assigns the token group, and the `TokenBudgetPolicy` charges that group's pool.
-   Unmatched traffic falls into **`Default`**, which has no pool and is never blocked.
-6. **Expected enforcement:**
-   - At 80% (`alertThreshold`) the gateway writes an alert log.
-   - When a pool is exhausted (`dryRun: false`) it returns **HTTP 429**. The agent records
-     `BLOCKED`, does not retry, and stops with `blocked_by_budget`.
-   - Pools reset at the top of each UTC hour.
-7. **First live run must verify** that usage is attributed to the intended token group, not
-   `Default`, and that the governed `runaway` run ends with `blocked_by_budget`
-   (`enforced_by=agent_gateway`). A governed run that ends with `runaway_capped` means the
-   traffic was not governed. See the
-   [verification checklist](policies/README.md#6-first-governed-live-run-verification-checklist).
+```bash
+export PROJECT_ID=my-project REGION=us-central1     # optional: NETWORK, CLUSTER_NAME, GATEWAY_NAME, SWP_NAME
+02-cost/infra/setup_gateway.sh       # APIs -> VPC -> GKE -> SWP -> self-managed Agent Gateway
+                                     #   -> TokenAggregationPolicy -> TokenBudgetPolicy (idempotent)
+02-cost/infra/verify_gateway.sh      # read-only checks; non-zero exit on any failure
+CONFIRM_TEARDOWN=yes 02-cost/infra/teardown_gateway.sh   # removes only lab-created resources
+```
 
-Full walkthrough, verification commands and pool table:
-**[policies/README.md](policies/README.md)**. The lab never creates cloud resources.
+Then configure the client and run the verification checklist:
+
+```bash
+# .env
+COST_LAB_GATEWAY_MODE=regional_endpoint
+COST_LAB_GATEWAY_REGION=us-central1
+```
+
+Things the scripts cannot do for you:
+- **Egress wiring.** Agent traffic must actually pass through the SWP and Agent Gateway. GKE
+  egress wiring is deployment-specific and manual
+  ([infra/README.md](infra/README.md#gke-egress-wiring-manual-deployment-specific)). In
+  `regional_endpoint` mode, a run that goes straight to the public endpoint is **not**
+  governed.
+- **Agent-to-Anywhere is default-deny.** The SWP allow rule only permits
+  `<REGION>-aiplatform.googleapis.com`.
+- **Token-group selection.** In both modes the client sends
+  `x-cost-lab-token-group: <scenario token_group>`. The `TokenAggregationPolicy` matches that
+  header, and each group has its own HOURLY pool. Unmatched traffic falls into **`Default`**,
+  which has no pool and is never blocked.
+- **Expected enforcement.** An alert log at 80%, then **HTTP 429** when a pool is exhausted.
+  The agent records `BLOCKED`, does not retry, and stops with `blocked_by_budget`.
+- **First live run must verify** that usage is attributed to the intended token group, not
+  `Default`, and that the governed `runaway` run ends with `blocked_by_budget`
+  (`enforced_by=agent_gateway`). A governed run that ends with `runaway_capped` means the
+  traffic was not governed. See the
+  [verification checklist](policies/README.md#6-first-governed-live-run-verification-checklist).
+
+Policy schemas, the pool table and manual `gcloud` commands, for troubleshooting and reference
+only: [policies/README.md](policies/README.md).
 
 > [!IMPORTANT]
 > HOURLY pools mean a scenario can be re-run with a fresh budget after the next UTC hour.

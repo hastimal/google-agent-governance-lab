@@ -7,7 +7,10 @@
 > (`gcloud alpha`). Check `gcloud alpha network-security token-aggregation-policies import --help`
 > before importing.
 
-The lab **never creates cloud resources**. Run these commands yourself after reviewing them.
+> [!TIP]
+> **Use the scripts for setup:** `02-cost/infra/setup_gateway.sh` creates the gateway and imports
+> both policies in the correct order. See [../infra/README.md](../infra/README.md). The manual
+> commands below are kept for **troubleshooting and reference**.
 
 ## 0. Prerequisite: a regional self-managed Agent Gateway
 - Token management policies attach **only** to a **regional, self-managed** Agent Gateway

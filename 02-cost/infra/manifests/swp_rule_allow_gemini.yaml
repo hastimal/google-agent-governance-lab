@@ -1,0 +1,8 @@
+# SWP rule: allow agent egress ONLY to the regional Gemini / Vertex AI endpoint.
+# Everything else stays denied (SWP default-deny), matching Agent-to-Anywhere semantics.
+name: projects/${PROJECT_ID}/locations/${REGION}/gatewaySecurityPolicies/${SWP_POLICY_NAME}/rules/allow-gemini
+description: "Allow agent traffic to the regional aiplatform endpoint"
+enabled: true
+priority: 100
+basicProfile: ALLOW
+sessionMatcher: "host() == '${REGION}-aiplatform.googleapis.com'"

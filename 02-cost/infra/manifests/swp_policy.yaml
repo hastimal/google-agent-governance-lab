@@ -1,0 +1,3 @@
+# Secure Web Proxy security policy. Rendered by setup_gateway.sh (envsubst).
+name: projects/${PROJECT_ID}/locations/${REGION}/gatewaySecurityPolicies/${SWP_POLICY_NAME}
+description: "02-cost lab: SWP policy backing the self-managed Agent Gateway"
