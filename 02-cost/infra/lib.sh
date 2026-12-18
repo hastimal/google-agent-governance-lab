@@ -31,14 +31,29 @@ EGRESS_POLICY_NAME="${EGRESS_POLICY_NAME:-cost-lab-egress}"
 EXTRA_EXCLUDE_CIDRS="${EXTRA_EXCLUDE_CIDRS:-}"   # space-separated extra internal CIDRs
 AMBIENT_LABEL="networking.gke.io/dataplane-mode"
 
+# GKE requirements for the Agent Gateway lab
+MIN_GKE_VERSION="${MIN_GKE_VERSION:-1.37.2-gke.1042000}"
+RELEASE_CHANNEL="${RELEASE_CHANNEL:-rapid}"
+# Agent Gateway protocols (space-separated). Gemini traffic is REST; MCP not required.
+AGENT_GATEWAY_PROTOCOLS="${AGENT_GATEWAY_PROTOCOLS:-REST}"
+
+# Container image / Job
+AR_REPO="${AR_REPO:-cost-lab}"
+IMAGE_NAME="${IMAGE_NAME:-cost-lab}"
+IMAGE_FILE="${INFRA_DIR}/.state/image.txt"
+COST_LAB_MODEL="${COST_LAB_MODEL:-gemini-3.8-flash}"
+COST_LAB_THINKING_LEVEL="${COST_LAB_THINKING_LEVEL:-LOW}"
+SCENARIOS="normal repetitive retry_loop runaway"
+
 REQUIRED_APIS="compute.googleapis.com container.googleapis.com networkservices.googleapis.com \
 networksecurity.googleapis.com certificatemanager.googleapis.com aiplatform.googleapis.com \
-agentregistry.googleapis.com logging.googleapis.com monitoring.googleapis.com"
+agentregistry.googleapis.com logging.googleapis.com monitoring.googleapis.com \
+artifactregistry.googleapis.com cloudbuild.googleapis.com iam.googleapis.com"
 
-# ---- output -------------------------------------------------------------------------------
-log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
-ok()   { printf '  \033[32m✔\033[0m %s\n' "$*"; }
-skip() { printf '  \033[33m•\033[0m %s (already exists, skipping)\n' "$*"; }
+# ---- output (all to stderr, so stdout stays clean for machine-readable values) ------------
+log()  { printf '\033[1;34m==>\033[0m %s\n' "$*" >&2; }
+ok()   { printf '  \033[32m✔\033[0m %s\n' "$*" >&2; }
+skip() { printf '  \033[33m•\033[0m %s (already exists, skipping)\n' "$*" >&2; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
@@ -91,10 +106,71 @@ was_created_by_lab() { grep -qxF "$1" "$STATE_FILE" 2>/dev/null; }
 render() {
   mkdir -p "$(dirname "$2")"
   export PROJECT_ID REGION NETWORK SUBNET CLUSTER_NAME SWP_NAME SWP_POLICY_NAME SWP_ADDRESS \
-    GATEWAY_NAME K8S_NAMESPACE K8S_SA SWP_BACKEND_NAME EGRESS_POLICY_NAME EXCLUDE_CIDRS_YAML
+    GATEWAY_NAME K8S_NAMESPACE K8S_SA SWP_BACKEND_NAME EGRESS_POLICY_NAME EXCLUDE_CIDRS_YAML \
+    AGENT_GATEWAY_PROTOCOLS_YAML JOB_NAME IMAGE COST_LAB_SCENARIO COST_LAB_SCENARIO_LABEL \
+    COST_LAB_MODEL COST_LAB_THINKING_LEVEL
   envsubst '${PROJECT_ID} ${REGION} ${NETWORK} ${SUBNET} ${CLUSTER_NAME} ${SWP_NAME} \
 ${SWP_POLICY_NAME} ${SWP_ADDRESS} ${GATEWAY_NAME} ${K8S_NAMESPACE} ${K8S_SA} \
-${SWP_BACKEND_NAME} ${EGRESS_POLICY_NAME} ${EXCLUDE_CIDRS_YAML}' < "$1" > "$2"
+${SWP_BACKEND_NAME} ${EGRESS_POLICY_NAME} ${EXCLUDE_CIDRS_YAML} ${AGENT_GATEWAY_PROTOCOLS_YAML} \
+${JOB_NAME} ${IMAGE} ${COST_LAB_SCENARIO} ${COST_LAB_SCENARIO_LABEL} ${COST_LAB_MODEL} \
+${COST_LAB_THINKING_LEVEL}' < "$1" > "$2"
+}
+
+# ---- GKE / runtime helpers ----------------------------------------------------------------
+# ver_ge A B: true if GKE version A >= B (e.g. 1.37.3-gke.100 >= 1.37.2-gke.1042000)
+ver_ge() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    gsub(/-gke\./, ".", a); gsub(/-gke\./, ".", b)
+    na = split(a, x, /[.-]/); nb = split(b, y, /[.-]/); n = (na > nb) ? na : nb
+    for (i = 1; i <= n; i++) { xi = x[i] + 0; yi = y[i] + 0
+      if (xi > yi) exit 0; if (xi < yi) exit 1 }
+    exit 0 }'
+}
+
+# check_cluster_requirements: GKE version >= MIN_GKE_VERSION (fatal), release channel (warn)
+check_cluster_requirements() {
+  local ver chan
+  ver="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
+    --project="$PROJECT_ID" --format='value(currentMasterVersion)')"
+  chan="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
+    --project="$PROJECT_ID" --format='value(releaseChannel.channel)')"
+  [ -n "$ver" ] || die "could not read GKE version for $CLUSTER_NAME"
+  ver_ge "$ver" "$MIN_GKE_VERSION" \
+    || die "GKE $ver < required $MIN_GKE_VERSION for Agent Gateway; upgrade the control plane"
+  ok "GKE version $ver >= $MIN_GKE_VERSION"
+  if [ "$(echo "$chan" | tr '[:upper:]' '[:lower:]')" = "$RELEASE_CHANNEL" ]; then
+    ok "release channel $chan"
+  else
+    warn "release channel is '${chan:-none}', ${RELEASE_CHANNEL} is preferred for this Preview lab"
+  fi
+}
+
+# check_ambient_crds: GCPBackend + GCPEgressPolicy kinds must be served by the cluster
+check_ambient_crds() {
+  local kinds
+  kinds="$(kubectl api-resources --api-group=networking.gke.io -o name 2>/dev/null || true)"
+  echo "$kinds" | grep -q '^gcpbackends\.' \
+    || die "CRD GCPBackend (networking.gke.io) not found: GKE ambient networking is not enabled"
+  echo "$kinds" | grep -q '^gcpegresspolicies\.' \
+    || die "CRD GCPEgressPolicy (networking.gke.io) not found: GKE ambient networking is not enabled"
+  ok "ambient CRDs present: GCPBackend, GCPEgressPolicy"
+}
+
+# Workload Identity Federation principal for the agent's Kubernetes service account
+wi_principal() {
+  local num
+  num="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+  echo "principal://iam.googleapis.com/projects/${num}/locations/global/workloadIdentityPools/${PROJECT_ID}.svc.id.goog/subject/ns/${K8S_NAMESPACE}/sa/${K8S_SA}"
+}
+
+valid_scenario() { case " $SCENARIOS " in *" $1 "*) return 0;; *) return 1;; esac; }
+
+# job_vars <scenario>: set JOB_NAME / labels / IMAGE for rendering cost_lab_job.yaml
+job_vars() {
+  COST_LAB_SCENARIO="$1"
+  COST_LAB_SCENARIO_LABEL="$(echo "$1" | tr '_' '-')"
+  JOB_NAME="cost-lab-${COST_LAB_SCENARIO_LABEL}"
+  IMAGE="${IMAGE:-$(cat "$IMAGE_FILE" 2>/dev/null || true)}"
 }
 
 swp_service_uri() {

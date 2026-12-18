@@ -49,10 +49,12 @@ if exists container clusters describe "$CLUSTER_NAME" --region="$REGION"; then
   skip "cluster $CLUSTER_NAME"
 else
   gcloud container clusters create-auto "$CLUSTER_NAME" --region="$REGION" \
+    --release-channel="$RELEASE_CHANNEL" \
     --network="$NETWORK" --subnetwork="$SUBNET" --labels=lab=cost-lab --project="$PROJECT_ID"
   record_created "cluster:$CLUSTER_NAME"; ok "cluster $CLUSTER_NAME"
 fi
 gcloud container clusters get-credentials "$CLUSTER_NAME" --region="$REGION" --project="$PROJECT_ID"
+check_cluster_requirements
 
 log "4. Secure Web Proxy policy + allow rule"
 render "$MANIFEST_DIR/swp_policy.yaml" "$BUILD_DIR/swp_policy.yaml"
@@ -81,6 +83,14 @@ else
 fi
 
 log "6. Self-managed Agent Gateway"
+render_protocols() {
+  AGENT_GATEWAY_PROTOCOLS_YAML=""
+  for p in $AGENT_GATEWAY_PROTOCOLS; do
+    AGENT_GATEWAY_PROTOCOLS_YAML="${AGENT_GATEWAY_PROTOCOLS_YAML:+$AGENT_GATEWAY_PROTOCOLS_YAML
+}  - $p"
+  done
+}
+render_protocols
 render "$MANIFEST_DIR/agent_gateway.yaml" "$BUILD_DIR/agent_gateway.yaml"
 if exists beta network-services agent-gateways describe "$GATEWAY_NAME" --location="$REGION"; then
   if gcloud beta network-services agent-gateways describe "$GATEWAY_NAME" --location="$REGION" \
@@ -127,6 +137,7 @@ kubectl label namespace "$K8S_NAMESPACE" "${AMBIENT_LABEL}=ambient" --overwrite
 ok "namespace $K8S_NAMESPACE (${AMBIENT_LABEL}=ambient) / serviceaccount $K8S_SA"
 
 log "10. Ambient egress: GCPBackend -> Secure Web Proxy"
+check_ambient_crds
 # Requires the SWP from step 5 to exist.
 exists network-services gateways describe "$SWP_NAME" --location="$REGION" \
   || die "Secure Web Proxy $SWP_NAME not found; cannot create GCPBackend"
@@ -148,14 +159,25 @@ kubectl apply -f "$BUILD_DIR/egress_policy.yaml"
 [ "$eg_existed" = yes ] || record_created "k8s-gcpegresspolicy:$EGRESS_POLICY_NAME"
 ok "GCPEgressPolicy $EGRESS_POLICY_NAME -> GCPBackend/$SWP_BACKEND_NAME"
 
+log "12. Workload Identity: let ${K8S_NAMESPACE}/${K8S_SA} call Gemini (roles/aiplatform.user)"
+WI_MEMBER="$(wi_principal)"
+if gcloud projects get-iam-policy "$PROJECT_ID" --format=json \
+    | grep -qF "$WI_MEMBER"; then
+  skip "IAM binding for $WI_MEMBER"
+else
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="$WI_MEMBER" \
+    --role=roles/aiplatform.user --condition=None >/dev/null
+  record_created "iam-binding:roles/aiplatform.user"
+  ok "roles/aiplatform.user -> $WI_MEMBER"
+fi
+
 log "Done. Next steps"
 cat <<EOF
   Chain: GKE agent ($K8S_NAMESPACE, ambient) -> GCPEgressPolicy -> GCPBackend -> SWP $SWP_NAME
          -> Agent Gateway $GATEWAY_NAME (token policies) -> ${REGION}-aiplatform.googleapis.com
   1. Run: 02-cost/infra/verify_gateway.sh
-  2. Run the governed agent as a pod in namespace $K8S_NAMESPACE (serviceAccount $K8S_SA) with:
-       COST_LAB_GATEWAY_MODE=regional_endpoint
-       COST_LAB_GATEWAY_REGION=$REGION
-  3. Follow the first governed live run checklist (02-cost/policies/README.md, section 6).
+  2. Build the image:   02-cost/infra/build_and_push.sh
+  3. Validate in order: 02-cost/infra/run_governed.sh normal   (then repetitive, runaway)
+  4. Follow the first governed live run checklist (02-cost/infra/README.md).
   Created-by-lab resources are tracked in: ${STATE_FILE#"$MODULE_DIR"/}
 EOF

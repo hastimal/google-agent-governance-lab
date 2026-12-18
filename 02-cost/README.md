@@ -119,33 +119,39 @@ the following:
 > infrastructure scripts have not yet been run end to end. Agent Gateway and token management
 > are Preview APIs.
 
-**The primary path is script-based** (see [infra/README.md](infra/README.md)):
+**The primary path is script-based** (see [infra/README.md](infra/README.md)). Requirements:
+GKE ≥ `1.37.2-gke.1042000` on the Rapid channel with ambient networking. Default region:
+`us-central1`.
 
 ```bash
-export PROJECT_ID=my-project REGION=us-central1     # optional: NETWORK, CLUSTER_NAME, GATEWAY_NAME, SWP_NAME
-02-cost/infra/setup_gateway.sh       # APIs -> VPC -> GKE -> SWP -> self-managed Agent Gateway
-                                     #   -> TokenAggregationPolicy -> TokenBudgetPolicy
-                                     #   -> ambient namespace -> GCPBackend -> GCPEgressPolicy (idempotent)
-02-cost/infra/verify_gateway.sh      # read-only checks; non-zero exit on any failure
+export PROJECT_ID=my-project REGION=us-central1
+02-cost/infra/setup_gateway.sh       # APIs -> VPC -> GKE (version/channel checked) -> SWP
+                                     #   -> self-managed Agent Gateway -> token policies
+                                     #   -> ambient namespace -> GCPBackend -> GCPEgressPolicy
+                                     #   -> Workload Identity IAM (idempotent)
+02-cost/infra/verify_gateway.sh      # read-only; non-zero exit on any failure
+02-cost/infra/build_and_push.sh      # cost_lab image -> Artifact Registry
+02-cost/infra/run_governed.sh normal # Job in the ambient namespace; streams logs + verdict
+
+# only after confirming usage is attributed to cost-lab-normal (not Default):
+ATTRIBUTION_CONFIRMED=yes 02-cost/infra/run_governed.sh repetitive
+ATTRIBUTION_CONFIRMED=yes 02-cost/infra/run_governed.sh runaway
+
 CONFIRM_TEARDOWN=yes 02-cost/infra/teardown_gateway.sh   # removes only lab-created resources
 ```
 
-Then configure the client and run the verification checklist:
-
-```bash
-# .env
-COST_LAB_GATEWAY_MODE=regional_endpoint
-COST_LAB_GATEWAY_REGION=us-central1
-```
+The governed benchmark runs as a Kubernetes Job (`infra/cost_lab_job.yaml`) in namespace
+`cost-lab` with service account `cost-lab-agent`. It authenticates with Workload Identity
+(ADC), has no API keys, and uses `COST_LAB_GATEWAY_MODE=regional_endpoint`. Only
+`blocked_by_budget` with `enforced_by=agent_gateway` (HTTP 429) counts as budget enforcement.
 
 **Governed path the scripts build:** GKE agent pod (ambient namespace `cost-lab`) → ambient
 egress (`GCPEgressPolicy`) → `GCPBackend` → Secure Web Proxy → self-managed Agent Gateway →
 token policies → Gemini.
 
 Things to keep in mind:
-- **Only pods in the ambient namespace are governed.** Run the governed agent as a pod in
-  `cost-lab`, with service account `cost-lab-agent`. A run from your laptop goes straight to
-  Google and is **not** governed ([details](infra/README.md#governed-egress-path)). Internal
+- **Only pods in the ambient namespace are governed.** `run_governed.sh` handles this. A local
+  `python -m cost_lab --mode governed` run goes straight to Google and is **not** governed ([details](infra/README.md#governed-egress-path)). Internal
   Service, Pod and VPC CIDRs are excluded from the proxy.
 - **Agent-to-Anywhere is default-deny.** The SWP allow rule only permits
   `<REGION>-aiplatform.googleapis.com`.
@@ -181,8 +187,8 @@ python -m cost_lab run --dry-run --mode governed --scenario runaway --budget 300
 # Live ungoverned baseline
 python -m cost_lab run --mode ungoverned --scenario all
 
-# Live governed (requires imported policies + COST_LAB_GATEWAY_MODE/REGION or URL)
-python -m cost_lab run --mode governed --scenario runaway
+# Live governed: run in-cluster via 02-cost/infra/run_governed.sh <scenario>
+# (a local governed run is not routed through the gateway)
 
 python -m cost_lab list-scenarios
 python -m cost_lab show-policy

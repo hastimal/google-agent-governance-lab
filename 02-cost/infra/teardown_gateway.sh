@@ -49,6 +49,9 @@ k8s_del() {
 }
 if gcloud container clusters get-credentials "$CLUSTER_NAME" --region="$REGION" \
     --project="$PROJECT_ID" >/dev/null 2>&1; then
+  # Benchmark Jobs are always created by this lab (run_governed.sh).
+  kubectl delete job -n "$K8S_NAMESPACE" -l app=cost-lab-benchmark,lab=cost-lab \
+    --ignore-not-found >/dev/null 2>&1 && ok "benchmark jobs removed" || true
   # Egress policy before backend (policy references backend), namespace last.
   k8s_del "k8s-gcpegresspolicy:$EGRESS_POLICY_NAME" gcpegresspolicy "$EGRESS_POLICY_NAME" namespaced
   k8s_del "k8s-gcpbackend:$SWP_BACKEND_NAME" gcpbackend "$SWP_BACKEND_NAME" namespaced
@@ -56,6 +59,18 @@ if gcloud container clusters get-credentials "$CLUSTER_NAME" --region="$REGION" 
 else
   warn "cluster $CLUSTER_NAME not reachable; skipping Kubernetes resources"
 fi
+
+log "Workload Identity binding, Artifact Registry"
+if was_created_by_lab "iam-binding:roles/aiplatform.user"; then
+  if gcloud projects remove-iam-policy-binding "$PROJECT_ID" --member="$(wi_principal)" \
+      --role=roles/aiplatform.user --condition=None >/dev/null; then
+    ok "removed roles/aiplatform.user from $(wi_principal)"
+    grep -vxF "iam-binding:roles/aiplatform.user" "$STATE_FILE" > "$STATE_FILE.tmp" || true
+    mv "$STATE_FILE.tmp" "$STATE_FILE"
+  else warn "failed to remove IAM binding"; FAILS=$((FAILS + 1)); fi
+fi
+del "ar-repo:$AR_REPO" artifacts repositories delete "$AR_REPO" --location="$REGION"
+rm -f "$IMAGE_FILE"
 
 log "Token policies, Agent Gateway, SWP"
 del "token-budget-policy:$BUDGET_POLICY_NAME" \

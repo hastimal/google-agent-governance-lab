@@ -37,6 +37,14 @@ check "proxy-only subnet $PROXY_SUBNET ($REGION)" \
   compute networks subnets describe "$PROXY_SUBNET" --region="$REGION"
 
 log "GKE cluster reachable"
+ver="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
+  --project="$PROJECT_ID" --format='value(currentMasterVersion)' 2>/dev/null || true)"
+chan="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
+  --project="$PROJECT_ID" --format='value(releaseChannel.channel)' 2>/dev/null || true)"
+if [ -n "$ver" ] && ver_ge "$ver" "$MIN_GKE_VERSION"; then pass "GKE version $ver >= $MIN_GKE_VERSION"
+else fail "GKE version '${ver:-unknown}' < required $MIN_GKE_VERSION"; fi
+if [ "$(echo "$chan" | tr '[:upper:]' '[:lower:]')" = "$RELEASE_CHANNEL" ]; then pass "release channel $chan"
+else warn "release channel '${chan:-none}' (${RELEASE_CHANNEL} preferred)"; fi
 if gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" --project="$PROJECT_ID" \
     --format='value(status)' 2>/dev/null | grep -qx RUNNING; then
   pass "cluster $CLUSTER_NAME is RUNNING in $REGION"
@@ -93,7 +101,40 @@ else
   else
     fail "GCPEgressPolicy $K8S_NAMESPACE/$EGRESS_POLICY_NAME missing"
   fi
+
+  kinds="$(kubectl api-resources --api-group=networking.gke.io -o name 2>/dev/null || true)"
+  if echo "$kinds" | grep -q '^gcpbackends\.' && echo "$kinds" | grep -q '^gcpegresspolicies\.'; then
+    pass "ambient CRDs served (GCPBackend, GCPEgressPolicy)"
+  else fail "ambient CRDs not served: GKE ambient networking not enabled"; fi
 fi
+
+log "Benchmark Job placement + identity"
+job_vars normal
+IMAGE="${IMAGE:-example.invalid/cost-lab:verify}"
+mkdir -p "$BUILD_DIR"
+render "$INFRA_DIR/cost_lab_job.yaml" "$BUILD_DIR/job-verify.yaml"
+jns="$(awk '/^metadata:/{m=1} m&&/namespace:/{print $2; exit}' "$BUILD_DIR/job-verify.yaml")"
+jsa="$(awk '/serviceAccountName:/{print $2; exit}' "$BUILD_DIR/job-verify.yaml")"
+jmode="$(awk '/COST_LAB_GATEWAY_MODE/{getline; gsub(/[" ]|value:/,""); print; exit}' "$BUILD_DIR/job-verify.yaml")"
+[ "$jns" = "$K8S_NAMESPACE" ] && pass "Job renders into namespace $jns" \
+  || fail "Job namespace '$jns' != $K8S_NAMESPACE (would NOT be governed)"
+[ "$jsa" = "$K8S_SA" ] && pass "Job uses serviceAccount $jsa" || fail "Job serviceAccount '$jsa' != $K8S_SA"
+[ "$jmode" = regional_endpoint ] && pass "Job uses COST_LAB_GATEWAY_MODE=regional_endpoint" \
+  || fail "Job gateway mode '$jmode' != regional_endpoint"
+if grep -qiE 'GOOGLE_API_KEY|api[_-]?key' "$BUILD_DIR/job-verify.yaml"; then
+  fail "Job manifest references an API key"
+else pass "Job manifest contains no API key (uses Workload Identity / ADC)"; fi
+if [ "${K8S_OK:-no}" = yes ]; then
+  if kubectl apply --dry-run=server -f "$BUILD_DIR/job-verify.yaml" >/dev/null 2>&1; then
+    pass "server-side dry-run: Job is admissible in $K8S_NAMESPACE"
+  else fail "server-side dry-run of the Job failed in $K8S_NAMESPACE"; fi
+fi
+rm -f "$BUILD_DIR/job-verify.yaml"
+if gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null | grep -qF "$(wi_principal)"; then
+  pass "Workload Identity principal has an IAM binding (roles/aiplatform.user expected)"
+else fail "no IAM binding for $(wi_principal)"; fi
+if [ -s "$IMAGE_FILE" ]; then pass "image recorded: $(cat "$IMAGE_FILE")"
+else warn "no image recorded yet; run build_and_push.sh"; fi
 
 log "Secure Web Proxy"
 check "SWP policy $SWP_POLICY_NAME" \

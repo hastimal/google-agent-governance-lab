@@ -25,7 +25,10 @@ flowchart LR
 |---|---|
 | `setup_gateway.sh` | Creates everything in dependency order. Idempotent: resources that already exist are skipped. |
 | `verify_gateway.sh` | Read-only checks; exits non-zero if anything is missing or misconfigured. |
-| `teardown_gateway.sh` | Deletes **only** resources that `setup_gateway.sh` created. Requires `CONFIRM_TEARDOWN=yes`. |
+| `build_and_push.sh` | Builds the `cost_lab` image (Cloud Build by default, or `BUILDER=docker`) and pushes it to Artifact Registry. |
+| `run_governed.sh <scenario>` | Runs the governed benchmark as a Job **inside the ambient namespace**, streams logs, collects results and prints the final status and verdict. |
+| `collect_results.sh <scenario> [log]` | Pulls the JSON report out of the Job logs into `02-cost/results/<ts>_gke-<scenario>/`. |
+| `teardown_gateway.sh` | Deletes **only** resources that the lab scripts created. Requires `CONFIRM_TEARDOWN=yes`. |
 
 ## Prerequisites
 - `gcloud` (with the `alpha` and `beta` components), `kubectl`, and `envsubst` (part of
@@ -51,6 +54,13 @@ flowchart LR
 | `SWP_BACKEND_NAME` | `cost-lab-swp-backend` | `GCPBackend` pointing at the SWP |
 | `EGRESS_POLICY_NAME` | `cost-lab-egress` | `GCPEgressPolicy` using that backend |
 | `EXTRA_EXCLUDE_CIDRS` | — | extra internal CIDRs (space-separated) to keep off the proxy |
+| `MIN_GKE_VERSION` | `1.37.2-gke.1042000` | setup/verify **fail** below this version |
+| `RELEASE_CHANNEL` | `rapid` | used when creating the cluster; other channels only produce a warning |
+| `AGENT_GATEWAY_PROTOCOLS` | `REST` | space-separated. Gemini is a REST call, so the lab doesn't depend on MCP (the API also supports gRPC and MCP) |
+| `AR_REPO` / `IMAGE_NAME` / `IMAGE_TAG` | `cost-lab` / `cost-lab` / git short SHA | Artifact Registry image |
+| `BUILDER` | `cloudbuild` | or `docker` |
+| `COST_LAB_MODEL` / `COST_LAB_THINKING_LEVEL` | `gemini-3.8-flash` / `LOW` | passed to the Job |
+| `ATTRIBUTION_CONFIRMED` | — | must be `yes` to run any scenario other than `normal` (see validation flow) |
 | `ASSUME_YES` | — | `yes` skips the confirmation prompt in setup |
 
 ## Usage
@@ -67,7 +77,9 @@ CONFIRM_TEARDOWN=yes 02-cost/infra/teardown_gateway.sh
 1. **APIs:** compute, container, networkservices, networksecurity, certificatemanager,
    aiplatform, agentregistry, logging, monitoring.
 2. **VPC** `NETWORK`, subnet `SUBNET`, and proxy-only subnet `PROXY_SUBNET`.
-3. **GKE Autopilot** cluster `CLUSTER_NAME` in that subnet, plus `get-credentials`.
+3. **GKE Autopilot** cluster `CLUSTER_NAME` in that subnet, on the **Rapid** channel, plus
+   `get-credentials`. Setup then **checks** that the control plane is ≥ `MIN_GKE_VERSION`
+   (fatal if lower) and that the channel is Rapid (warning if not).
 4. **SWP security policy** with a single allow rule for `host() == '<REGION>-aiplatform.googleapis.com'`.
    All other egress stays denied.
 5. **Secure Web Proxy** `SWP_NAME` (`SECURE_WEB_GATEWAY`, explicit routing, port 443).
@@ -80,7 +92,8 @@ CONFIRM_TEARDOWN=yes 02-cost/infra/teardown_gateway.sh
    `dryRun: false`.
 9. **Kubernetes** namespace (labels `lab=cost-lab` and
    `networking.gke.io/dataplane-mode=ambient`) and service account.
-10. **`GCPBackend`** `SWP_BACKEND_NAME` in the agent namespace, with
+10. **Ambient CRD check:** setup stops unless the cluster serves `GCPBackend` and
+    `GCPEgressPolicy` (`networking.gke.io`). Then it creates **`GCPBackend`** `SWP_BACKEND_NAME` in the agent namespace, with
     `serviceUris: //networkservices.googleapis.com/projects/PROJECT_ID/locations/REGION/gateways/SWP_NAME`.
     The script stops if the SWP doesn't exist yet.
 11. **`GCPEgressPolicy`** `EGRESS_POLICY_NAME` with `proxyRef` set to that `GCPBackend`.
@@ -91,6 +104,8 @@ CONFIRM_TEARDOWN=yes 02-cost/infra/teardown_gateway.sh
     - any `EXTRA_EXCLUDE_CIDRS`
 
     Each CIDR is validated and duplicates are removed.
+12. **Workload Identity:** grants `roles/aiplatform.user` to the principal for
+    `ns/cost-lab/sa/cost-lab-agent`, so the pod authenticates with ADC. No API keys are used.
 
 Rendered manifests go to `infra/.build/`. Resources the script actually **created** are
 recorded in `infra/.state/created.txt`. Both directories are git-ignored.
@@ -108,6 +123,9 @@ and re-run; completed steps are skipped.
 - Without `CONFIRM_TEARDOWN=yes` the script refuses to run.
 - It deletes **only** resources listed in `infra/.state/created.txt`, in reverse dependency
   order. Anything that already existed when you ran setup is left alone.
+- Benchmark Jobs (labelled `app=cost-lab-benchmark,lab=cost-lab`) are always removed. The
+  Workload Identity IAM binding and the Artifact Registry repo are removed only if a lab script
+  created them.
 - Kubernetes resources (`GCPEgressPolicy`, then `GCPBackend`, then the namespace) are deleted
   only if they're in the state file **and** have the label `lab=cost-lab`.
 - Failed deletions stay in the state file so a re-run can retry them.
@@ -117,13 +135,10 @@ The scripts wire the whole chain. Traffic from **pods in the `cost-lab` namespac
 pod → ambient dataplane → `GCPEgressPolicy` → `GCPBackend` → Secure Web Proxy → self-managed
 Agent Gateway (token policies) → Gemini.
 
-- **Only pods in that namespace are governed.** Run the governed agent as a pod in
-  `K8S_NAMESPACE` with `serviceAccountName: K8S_SA` and:
-  ```bash
-  COST_LAB_GATEWAY_MODE=regional_endpoint
-  COST_LAB_GATEWAY_REGION=<REGION>
-  ```
-  Running `python -m cost_lab` on your laptop goes straight to Google and is **not** governed.
+- **Only pods in that namespace are governed.** `run_governed.sh` runs the benchmark as a
+  Job in `K8S_NAMESPACE` with `serviceAccountName: K8S_SA`, `COST_LAB_GATEWAY_MODE=regional_endpoint`
+  and `COST_LAB_GATEWAY_REGION=<REGION>`. Running `python -m cost_lab` on your laptop goes
+  straight to Google and is **not** governed.
 - **Internal traffic stays off the proxy.** Service, Pod and VPC CIDRs are excluded, so
   in-cluster DNS, services and metadata traffic are unaffected. Add more ranges with
   `EXTRA_EXCLUDE_CIDRS` if you have peered networks.
@@ -136,6 +151,52 @@ Agent Gateway (token policies) → Gemini.
 - **First run:** follow the checklist in `../policies/README.md` (section 6). The important
   check is that usage is attributed to the intended token group, **not `Default`**.
 
+## Script-first workflow
+
+```bash
+export PROJECT_ID=my-project REGION=us-central1
+02-cost/infra/setup_gateway.sh          # infra + egress + IAM (idempotent)
+02-cost/infra/verify_gateway.sh         # must pass before any governed run
+02-cost/infra/build_and_push.sh         # image -> Artifact Registry
+02-cost/infra/run_governed.sh normal    # step 1 of the validation flow
+```
+
+### First governed validation flow (in this order)
+1. **`run_governed.sh normal`**: the run should end `COMPLETED` within `pool-normal`.
+2. **Confirm gateway traffic is visible** in the Agent Gateway / token-management telemetry
+   (Cloud Logging and Monitoring) for the run's time window.
+3. **Confirm attribution:** usage is charged to token group **`cost-lab-normal`** and
+   `pool-normal`, **not `Default`**. If it shows up in `Default`, the token-group header is
+   not reaching or matching the aggregation rule. Stop and fix that first.
+4. **`ATTRIBUTION_CONFIRMED=yes run_governed.sh repetitive`**: expect `BLOCKED_BY_BUDGET`.
+5. **`ATTRIBUTION_CONFIRMED=yes run_governed.sh runaway`**: expect `BLOCKED_BY_BUDGET`.
+
+`run_governed.sh` refuses to run anything other than `normal` until
+`ATTRIBUTION_CONFIRMED=yes` is set.
+
+**What counts as budget enforcement:** only `final_status=blocked_by_budget` with
+`enforced_by=agent_gateway` (HTTP 429). The script prints a verdict:
+
+| Outcome | Verdict |
+|---|---|
+| `blocked_by_budget` + `agent_gateway` | **BUDGET ENFORCED** |
+| `runaway_capped` | **NOT GOVERNED**: the lab safety cap was hit with no gateway 429 |
+| `error` (403, connection errors, …) | Not enforcement. Check the SWP allow rule, authorization and IAM |
+| `completed` (non-normal) | No block happened. Not enforcement |
+
+Results: `02-cost/results/<UTC>_gke-<scenario>/` contains `summary.json`, `steps.csv`,
+`steps.jsonl` and `job.log` (git-ignored). Re-collect at any time with
+`collect_results.sh <scenario>` while the Job still exists (TTL 24h).
+
+## Container image
+- `02-cost/Dockerfile` (build context: repository root) installs only
+  `02-cost/requirements-runtime.txt` (google-genai, pydantic, pyyaml, python-dotenv), copies
+  `shared/` and `02-cost/cost_lab|data|policies`, and runs as **non-root UID 10001**.
+- `/.dockerignore` excludes `.env*`, credential and key files, `.git`, `.venv`, results and
+  local state, so no secrets end up in the image.
+- Job hardening: `runAsNonRoot`, read-only root filesystem with an `emptyDir` `/tmp`, all
+  capabilities dropped, and `backoffLimit: 0`, because a retry would spend the token pool again.
+
 ## Manifests (`manifests/`)
 | File | Resource |
 |---|---|
@@ -146,6 +207,8 @@ Agent Gateway (token policies) → Gemini.
 | `k8s_agent.yaml` | Namespace (ambient-enabled) and ServiceAccount |
 | `swp_backend.yaml` | `GCPBackend` → regional Secure Web Proxy |
 | `egress_policy.yaml` | `GCPEgressPolicy` → `GCPBackend`, with internal CIDRs excluded |
+| `../cost_lab_job.yaml` | Governed benchmark Job (`COST_LAB_SCENARIO`, default `normal`) |
+| `../cloudbuild.yaml` | Cloud Build config for the image |
 
 Templates use `${VAR}` placeholders. Only the lab's variables are substituted; the rest of your
 environment is never expanded into them.

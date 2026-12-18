@@ -46,6 +46,9 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--out", default=str(DEFAULT_RESULTS_DIR))
     r.add_argument("--dry-run", action="store_true", help="offline fake model + simulated budget")
     r.add_argument("-q", "--quiet", action="store_true", help="no per-step timeline")
+    r.add_argument("--emit-json", action="store_true",
+                   help="print the full report (summaries + steps) between markers on stdout, "
+                        "so results can be collected from container logs")
     sub.add_parser("list-scenarios")
     sub.add_parser("show-policy", help="print sample gateway policy files")
     return p
@@ -143,7 +146,27 @@ def main(argv: list[str] | None = None) -> int:
               f"{s['est_cost_usd']:>10.5f}{(p50 or 0):>8.0f}")
     print("* cost uses provisional PRICE_GENERATIVE_* constants")
     print(f"\nResults written to {report['output_dir']}")
+    if args.emit_json:
+        emit_json(report)
     return 0
+
+
+JSON_BEGIN = "===COST_LAB_REPORT_JSON_BEGIN==="
+JSON_END = "===COST_LAB_REPORT_JSON_END==="
+
+
+def emit_json(report: dict) -> None:
+    """One-line JSON report between markers (parsed by infra/collect_results.sh)."""
+    import json
+
+    payload = {k: v for k, v in report.items() if not k.startswith("_")}
+    payload["steps"] = [
+        {"mode": r.mode, "scenario": r.scenario, **s.to_dict()}
+        for r in report.get("_runs", []) for s in r.ledger.steps
+    ]
+    print(JSON_BEGIN)
+    print(json.dumps(payload, default=str))
+    print(JSON_END, flush=True)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -1,0 +1,5 @@
+# Runtime-only dependencies for the cost_lab container (no pytest, no ADK).
+google-genai>=3.11
+pydantic>=2.7
+pyyaml>=6.0
+python-dotenv>=1.0
