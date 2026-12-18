@@ -2,7 +2,7 @@
 # Provision the 02-cost Agent Gateway infrastructure, in dependency order:
 #   1 APIs -> 2 VPC/subnets -> 3 GKE -> 4 SWP policy/rule -> 5 SWP gateway
 #   -> 6 self-managed Agent Gateway -> 7 TokenAggregationPolicy -> 8 TokenBudgetPolicy
-#   -> 9 K8s namespace/SA -> print .env values
+#   -> 9 ambient namespace/SA -> 10 GCPBackend (SWP) -> 11 GCPEgressPolicy -> print .env values
 # Idempotent: existing resources are detected and skipped. Creates billable resources.
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -116,17 +116,46 @@ gcloud alpha network-security token-budget-policies import "$BUDGET_POLICY_NAME"
 [ "$bud_existed" = yes ] || record_created "token-budget-policy:$BUDGET_POLICY_NAME"
 ok "TokenBudgetPolicy $BUDGET_POLICY_NAME"
 
-log "9. Kubernetes namespace + service account"
+log "9. Kubernetes namespace (ambient) + service account"
 render "$MANIFEST_DIR/k8s_agent.yaml" "$BUILD_DIR/k8s_agent.yaml"
+ns_existed=no
+kubectl get namespace "$K8S_NAMESPACE" >/dev/null 2>&1 && ns_existed=yes
 kubectl apply -f "$BUILD_DIR/k8s_agent.yaml"
-ok "namespace $K8S_NAMESPACE / serviceaccount $K8S_SA"
+# Explicit label too, in case the namespace pre-existed without it.
+kubectl label namespace "$K8S_NAMESPACE" "${AMBIENT_LABEL}=ambient" --overwrite
+[ "$ns_existed" = yes ] || record_created "k8s-namespace:$K8S_NAMESPACE"
+ok "namespace $K8S_NAMESPACE (${AMBIENT_LABEL}=ambient) / serviceaccount $K8S_SA"
+
+log "10. Ambient egress: GCPBackend -> Secure Web Proxy"
+# Requires the SWP from step 5 to exist.
+exists network-services gateways describe "$SWP_NAME" --location="$REGION" \
+  || die "Secure Web Proxy $SWP_NAME not found; cannot create GCPBackend"
+render "$MANIFEST_DIR/swp_backend.yaml" "$BUILD_DIR/swp_backend.yaml"
+be_existed=no
+kubectl get gcpbackend "$SWP_BACKEND_NAME" -n "$K8S_NAMESPACE" >/dev/null 2>&1 && be_existed=yes
+kubectl apply -f "$BUILD_DIR/swp_backend.yaml"
+[ "$be_existed" = yes ] || record_created "k8s-gcpbackend:$SWP_BACKEND_NAME"
+ok "GCPBackend $SWP_BACKEND_NAME -> $(swp_service_uri)"
+
+log "11. Ambient egress: GCPEgressPolicy (internal CIDRs excluded)"
+build_exclude_cidrs
+ok "excluded from proxy: $EXCLUDE_CIDRS"
+render "$MANIFEST_DIR/egress_policy.yaml" "$BUILD_DIR/egress_policy.yaml"
+eg_existed=no
+kubectl get gcpegresspolicy "$EGRESS_POLICY_NAME" -n "$K8S_NAMESPACE" >/dev/null 2>&1 \
+  && eg_existed=yes
+kubectl apply -f "$BUILD_DIR/egress_policy.yaml"
+[ "$eg_existed" = yes ] || record_created "k8s-gcpegresspolicy:$EGRESS_POLICY_NAME"
+ok "GCPEgressPolicy $EGRESS_POLICY_NAME -> GCPBackend/$SWP_BACKEND_NAME"
 
 log "Done. Next steps"
 cat <<EOF
+  Chain: GKE agent ($K8S_NAMESPACE, ambient) -> GCPEgressPolicy -> GCPBackend -> SWP $SWP_NAME
+         -> Agent Gateway $GATEWAY_NAME (token policies) -> ${REGION}-aiplatform.googleapis.com
   1. Run: 02-cost/infra/verify_gateway.sh
-  2. Wire agent egress through the gateway (see infra/README.md "GKE egress wiring").
-  3. Add to .env:
+  2. Run the governed agent as a pod in namespace $K8S_NAMESPACE (serviceAccount $K8S_SA) with:
        COST_LAB_GATEWAY_MODE=regional_endpoint
        COST_LAB_GATEWAY_REGION=$REGION
+  3. Follow the first governed live run checklist (02-cost/policies/README.md, section 6).
   Created-by-lab resources are tracked in: ${STATE_FILE#"$MODULE_DIR"/}
 EOF

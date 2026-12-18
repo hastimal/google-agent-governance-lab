@@ -28,13 +28,33 @@ del() {  # del <state-key> <gcloud args...>
   fi
 }
 
-log "Kubernetes namespace (label lab=cost-lab)"
+log "Kubernetes resources (lab-created AND labelled lab=cost-lab only)"
+# k8s_del <state-key> <kind> <name> [namespaced]
+k8s_del() {
+  local key=$1 kind=$2 name=$3 nsflag=""
+  was_created_by_lab "$key" || return 0
+  [ "${4:-}" = namespaced ] && nsflag="-n $K8S_NAMESPACE"
+  # shellcheck disable=SC2086
+  if [ "$(kubectl get "$kind" "$name" $nsflag -o jsonpath='{.metadata.labels.lab}' 2>/dev/null)" \
+      != "cost-lab" ]; then
+    warn "$kind/$name not found or not labelled lab=cost-lab; skipping"
+  # shellcheck disable=SC2086
+  elif kubectl delete "$kind" "$name" $nsflag --wait=true; then
+    ok "deleted $kind/$name"
+  else
+    warn "failed to delete $kind/$name"; FAILS=$((FAILS + 1)); return 0
+  fi
+  grep -vxF "$key" "$STATE_FILE" > "$STATE_FILE.tmp" || true
+  mv "$STATE_FILE.tmp" "$STATE_FILE"
+}
 if gcloud container clusters get-credentials "$CLUSTER_NAME" --region="$REGION" \
-    --project="$PROJECT_ID" >/dev/null 2>&1 \
-  && [ "$(kubectl get ns "$K8S_NAMESPACE" -o jsonpath='{.metadata.labels.lab}' 2>/dev/null)" = "cost-lab" ]; then
-  kubectl delete namespace "$K8S_NAMESPACE" --wait=false && ok "namespace $K8S_NAMESPACE"
+    --project="$PROJECT_ID" >/dev/null 2>&1; then
+  # Egress policy before backend (policy references backend), namespace last.
+  k8s_del "k8s-gcpegresspolicy:$EGRESS_POLICY_NAME" gcpegresspolicy "$EGRESS_POLICY_NAME" namespaced
+  k8s_del "k8s-gcpbackend:$SWP_BACKEND_NAME" gcpbackend "$SWP_BACKEND_NAME" namespaced
+  k8s_del "k8s-namespace:$K8S_NAMESPACE" namespace "$K8S_NAMESPACE"
 else
-  warn "namespace $K8S_NAMESPACE not found or not labelled lab=cost-lab; skipping"
+  warn "cluster $CLUSTER_NAME not reachable; skipping Kubernetes resources"
 fi
 
 log "Token policies, Agent Gateway, SWP"

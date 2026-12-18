@@ -46,11 +46,53 @@ if gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" --proje
     if kubectl get serviceaccount "$K8S_SA" -n "$K8S_NAMESPACE" >/dev/null 2>&1; then
       pass "serviceaccount $K8S_NAMESPACE/$K8S_SA"
     else fail "serviceaccount $K8S_NAMESPACE/$K8S_SA missing"; fi
+    K8S_OK=yes
   else
     fail "kubectl cannot reach cluster $CLUSTER_NAME"
   fi
 else
   fail "cluster $CLUSTER_NAME not found or not RUNNING in $REGION"
+fi
+
+log "Ambient egress wiring"
+if [ "${K8S_OK:-no}" != yes ]; then
+  fail "skipped: cluster not reachable"
+else
+  mode="$(kubectl get namespace "$K8S_NAMESPACE" \
+    -o "jsonpath={.metadata.labels.networking\.gke\.io/dataplane-mode}" 2>/dev/null || true)"
+  if [ "$mode" = ambient ]; then pass "namespace $K8S_NAMESPACE is ambient-enabled"
+  else fail "namespace $K8S_NAMESPACE missing ${AMBIENT_LABEL}=ambient (got '${mode}')"; fi
+
+  uris="$(kubectl get gcpbackend "$SWP_BACKEND_NAME" -n "$K8S_NAMESPACE" \
+    -o 'jsonpath={.spec.serviceUris[*]}' 2>/dev/null || true)"
+  if kubectl get gcpbackend "$SWP_BACKEND_NAME" -n "$K8S_NAMESPACE" >/dev/null 2>&1; then
+    pass "GCPBackend $K8S_NAMESPACE/$SWP_BACKEND_NAME exists"
+    case " $uris " in
+      *" $(swp_service_uri) "*) pass "GCPBackend points to $(swp_service_uri)";;
+      *) fail "GCPBackend serviceUris '$uris' do not include $(swp_service_uri)";;
+    esac
+  else
+    fail "GCPBackend $K8S_NAMESPACE/$SWP_BACKEND_NAME missing"
+  fi
+
+  if kubectl get gcpegresspolicy "$EGRESS_POLICY_NAME" -n "$K8S_NAMESPACE" >/dev/null 2>&1; then
+    pass "GCPEgressPolicy $K8S_NAMESPACE/$EGRESS_POLICY_NAME exists"
+    ref="$(kubectl get gcpegresspolicy "$EGRESS_POLICY_NAME" -n "$K8S_NAMESPACE" \
+      -o 'jsonpath={.spec.proxyRef.kind}/{.spec.proxyRef.name}' 2>/dev/null || true)"
+    if [ "$ref" = "GCPBackend/$SWP_BACKEND_NAME" ]; then
+      pass "GCPEgressPolicy references GCPBackend/$SWP_BACKEND_NAME"
+    else fail "GCPEgressPolicy proxyRef is '$ref', expected GCPBackend/$SWP_BACKEND_NAME"; fi
+    excl="$(kubectl get gcpegresspolicy "$EGRESS_POLICY_NAME" -n "$K8S_NAMESPACE" \
+      -o 'jsonpath={.spec.to.excludeCIDRRanges[*]}' 2>/dev/null || true)"
+    svc="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
+      --project="$PROJECT_ID" --format='value(servicesIpv4Cidr)' 2>/dev/null || true)"
+    for c in $svc $SUBNET_RANGE; do
+      case " $excl " in *" $c "*) pass "excluded from proxy: $c";;
+        *) fail "internal CIDR $c not in excludeCIDRRanges";; esac
+    done
+  else
+    fail "GCPEgressPolicy $K8S_NAMESPACE/$EGRESS_POLICY_NAME missing"
+  fi
 fi
 
 log "Secure Web Proxy"

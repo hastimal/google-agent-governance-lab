@@ -26,6 +26,10 @@ AGG_POLICY_NAME="${AGG_POLICY_NAME:-cost-lab-aggregation}"
 BUDGET_POLICY_NAME="${BUDGET_POLICY_NAME:-cost-lab-budget}"
 K8S_NAMESPACE="${K8S_NAMESPACE:-cost-lab}"
 K8S_SA="${K8S_SA:-cost-lab-agent}"
+SWP_BACKEND_NAME="${SWP_BACKEND_NAME:-cost-lab-swp-backend}"
+EGRESS_POLICY_NAME="${EGRESS_POLICY_NAME:-cost-lab-egress}"
+EXTRA_EXCLUDE_CIDRS="${EXTRA_EXCLUDE_CIDRS:-}"   # space-separated extra internal CIDRs
+AMBIENT_LABEL="networking.gke.io/dataplane-mode"
 
 REQUIRED_APIS="compute.googleapis.com container.googleapis.com networkservices.googleapis.com \
 networksecurity.googleapis.com certificatemanager.googleapis.com aiplatform.googleapis.com \
@@ -87,9 +91,33 @@ was_created_by_lab() { grep -qxF "$1" "$STATE_FILE" 2>/dev/null; }
 render() {
   mkdir -p "$(dirname "$2")"
   export PROJECT_ID REGION NETWORK SUBNET CLUSTER_NAME SWP_NAME SWP_POLICY_NAME SWP_ADDRESS \
-    GATEWAY_NAME K8S_NAMESPACE K8S_SA
+    GATEWAY_NAME K8S_NAMESPACE K8S_SA SWP_BACKEND_NAME EGRESS_POLICY_NAME EXCLUDE_CIDRS_YAML
   envsubst '${PROJECT_ID} ${REGION} ${NETWORK} ${SUBNET} ${CLUSTER_NAME} ${SWP_NAME} \
-${SWP_POLICY_NAME} ${SWP_ADDRESS} ${GATEWAY_NAME} ${K8S_NAMESPACE} ${K8S_SA}' < "$1" > "$2"
+${SWP_POLICY_NAME} ${SWP_ADDRESS} ${GATEWAY_NAME} ${K8S_NAMESPACE} ${K8S_SA} \
+${SWP_BACKEND_NAME} ${EGRESS_POLICY_NAME} ${EXCLUDE_CIDRS_YAML}' < "$1" > "$2"
+}
+
+swp_service_uri() {
+  echo "//networkservices.googleapis.com/projects/${PROJECT_ID}/locations/${REGION}/gateways/${SWP_NAME}"
+}
+
+# build_exclude_cidrs: sets EXCLUDE_CIDRS (space list) and EXCLUDE_CIDRS_YAML (yaml list items)
+build_exclude_cidrs() {
+  local svc pods all c
+  svc="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
+    --project="$PROJECT_ID" --format='value(servicesIpv4Cidr)')"
+  pods="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
+    --project="$PROJECT_ID" --format='value(clusterIpv4Cidr)')"
+  [ -n "$svc" ] || die "could not read servicesIpv4Cidr for cluster $CLUSTER_NAME"
+  all="$svc $pods $SUBNET_RANGE $PROXY_SUBNET_RANGE $EXTRA_EXCLUDE_CIDRS"
+  EXCLUDE_CIDRS=""; EXCLUDE_CIDRS_YAML=""
+  for c in $all; do
+    case " $EXCLUDE_CIDRS " in *" $c "*) continue;; esac
+    echo "$c" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$' || die "invalid CIDR: $c"
+    EXCLUDE_CIDRS="${EXCLUDE_CIDRS:+$EXCLUDE_CIDRS }$c"
+    EXCLUDE_CIDRS_YAML="${EXCLUDE_CIDRS_YAML:+$EXCLUDE_CIDRS_YAML
+}      - \"$c\""
+  done
 }
 
 # render_policy <policy yaml> <output>: fill PROJECT_ID/REGION/GATEWAY_NAME placeholders

@@ -124,7 +124,8 @@ the following:
 ```bash
 export PROJECT_ID=my-project REGION=us-central1     # optional: NETWORK, CLUSTER_NAME, GATEWAY_NAME, SWP_NAME
 02-cost/infra/setup_gateway.sh       # APIs -> VPC -> GKE -> SWP -> self-managed Agent Gateway
-                                     #   -> TokenAggregationPolicy -> TokenBudgetPolicy (idempotent)
+                                     #   -> TokenAggregationPolicy -> TokenBudgetPolicy
+                                     #   -> ambient namespace -> GCPBackend -> GCPEgressPolicy (idempotent)
 02-cost/infra/verify_gateway.sh      # read-only checks; non-zero exit on any failure
 CONFIRM_TEARDOWN=yes 02-cost/infra/teardown_gateway.sh   # removes only lab-created resources
 ```
@@ -137,12 +138,15 @@ COST_LAB_GATEWAY_MODE=regional_endpoint
 COST_LAB_GATEWAY_REGION=us-central1
 ```
 
-Things the scripts cannot do for you:
-- **Egress wiring.** Agent traffic must actually pass through the SWP and Agent Gateway. GKE
-  egress wiring is deployment-specific and manual
-  ([infra/README.md](infra/README.md#gke-egress-wiring-manual-deployment-specific)). In
-  `regional_endpoint` mode, a run that goes straight to the public endpoint is **not**
-  governed.
+**Governed path the scripts build:** GKE agent pod (ambient namespace `cost-lab`) → ambient
+egress (`GCPEgressPolicy`) → `GCPBackend` → Secure Web Proxy → self-managed Agent Gateway →
+token policies → Gemini.
+
+Things to keep in mind:
+- **Only pods in the ambient namespace are governed.** Run the governed agent as a pod in
+  `cost-lab`, with service account `cost-lab-agent`. A run from your laptop goes straight to
+  Google and is **not** governed ([details](infra/README.md#governed-egress-path)). Internal
+  Service, Pod and VPC CIDRs are excluded from the proxy.
 - **Agent-to-Anywhere is default-deny.** The SWP allow rule only permits
   `<REGION>-aiplatform.googleapis.com`.
 - **Token-group selection.** In both modes the client sends

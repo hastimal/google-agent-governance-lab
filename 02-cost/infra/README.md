@@ -1,7 +1,18 @@
 # 02-cost infrastructure: Agent Gateway + Secure Web Proxy + GKE
 
 Reproducible scripts that provision, verify and tear down everything the **governed** mode of
-the cost experiment needs.
+the cost experiment needs:
+
+```mermaid
+flowchart LR
+    A["GKE agent pod<br/>namespace cost-lab (ambient)"] --> E["GCPEgressPolicy<br/>(internal CIDRs excluded)"]
+    E --> B["GCPBackend<br/>serviceUris = SWP"]
+    B --> S["Secure Web Proxy<br/>allow: REGION-aiplatform only"]
+    S --> G["Self-managed Agent Gateway"]
+    G --> P["TokenAggregationPolicy<br/>TokenBudgetPolicy (HOURLY pools)"]
+    P -->|"within budget"| M["Gemini<br/>REGION-aiplatform.googleapis.com"]
+    P -. "pool exhausted: HTTP 429" .-> A
+```
 
 > [!WARNING]
 > - **Billable resources.** These scripts create a GKE Autopilot cluster and a Secure Web Proxy.
@@ -36,7 +47,10 @@ the cost experiment needs.
 | `SWP_NAME` / `SWP_POLICY_NAME` / `SWP_ADDRESS` | `cost-lab-swp` / `cost-lab-swp-policy` / `10.10.0.100` | Secure Web Proxy |
 | `GATEWAY_NAME` | `cost-governance-gateway` | **self-managed** Agent Gateway |
 | `AGG_POLICY_NAME` / `BUDGET_POLICY_NAME` | `cost-lab-aggregation` / `cost-lab-budget` | token policies |
-| `K8S_NAMESPACE` / `K8S_SA` | `cost-lab` / `cost-lab-agent` | agent workload identity |
+| `K8S_NAMESPACE` / `K8S_SA` | `cost-lab` / `cost-lab-agent` | agent workload namespace (ambient) / identity |
+| `SWP_BACKEND_NAME` | `cost-lab-swp-backend` | `GCPBackend` pointing at the SWP |
+| `EGRESS_POLICY_NAME` | `cost-lab-egress` | `GCPEgressPolicy` using that backend |
+| `EXTRA_EXCLUDE_CIDRS` | — | extra internal CIDRs (space-separated) to keep off the proxy |
 | `ASSUME_YES` | — | `yes` skips the confirmation prompt in setup |
 
 ## Usage
@@ -64,7 +78,19 @@ CONFIRM_TEARDOWN=yes 02-cost/infra/teardown_gateway.sh
    before the budget policy.
 8. **TokenBudgetPolicy** from `../policies/token_budget_policy.yaml`: four HOURLY pools,
    `dryRun: false`.
-9. **Kubernetes** namespace and service account (labelled `lab=cost-lab`).
+9. **Kubernetes** namespace (labels `lab=cost-lab` and
+   `networking.gke.io/dataplane-mode=ambient`) and service account.
+10. **`GCPBackend`** `SWP_BACKEND_NAME` in the agent namespace, with
+    `serviceUris: //networkservices.googleapis.com/projects/PROJECT_ID/locations/REGION/gateways/SWP_NAME`.
+    The script stops if the SWP doesn't exist yet.
+11. **`GCPEgressPolicy`** `EGRESS_POLICY_NAME` with `proxyRef` set to that `GCPBackend`.
+    `excludeCIDRRanges` is filled in automatically with:
+    - the cluster **Service CIDR** (`gcloud container clusters describe --format='value(servicesIpv4Cidr)'`)
+    - the cluster Pod CIDR
+    - `SUBNET_RANGE` and `PROXY_SUBNET_RANGE`
+    - any `EXTRA_EXCLUDE_CIDRS`
+
+    Each CIDR is validated and duplicates are removed.
 
 Rendered manifests go to `infra/.build/`. Resources the script actually **created** are
 recorded in `infra/.state/created.txt`. Both directories are git-ignored.
@@ -82,21 +108,33 @@ and re-run; completed steps are skipped.
 - Without `CONFIRM_TEARDOWN=yes` the script refuses to run.
 - It deletes **only** resources listed in `infra/.state/created.txt`, in reverse dependency
   order. Anything that already existed when you ran setup is left alone.
-- The Kubernetes namespace is deleted only if it has the label `lab=cost-lab`.
+- Kubernetes resources (`GCPEgressPolicy`, then `GCPBackend`, then the namespace) are deleted
+  only if they're in the state file **and** have the label `lab=cost-lab`.
 - Failed deletions stay in the state file so a re-run can retry them.
 
-## GKE egress wiring (manual, deployment-specific)
-For governance to apply, the agent's model traffic must actually go **through** the SWP and
-Agent Gateway. The scripts create the infrastructure, but they **do not** automatically wire
-GKE workload egress to it. That depends on your cluster networking (for example GKE ambient
-networking egress policies, or an explicit proxy such as `HTTPS_PROXY=https://<SWP_ADDRESS>:443`
-on the agent pod), and those APIs are in Preview. After wiring:
-- **Agent-to-Anywhere is default-deny.** Only `<REGION>-aiplatform.googleapis.com` is allowed
-  by the SWP rule. Other destinations are denied, which shows up as errors, not 429s.
-- Use `COST_LAB_GATEWAY_MODE=regional_endpoint` and `COST_LAB_GATEWAY_REGION=<REGION>` so the
-  client calls the regional endpoint, which matches the allow rule.
-- Run the first governed live run checklist in `../policies/README.md` (section 6). The
-  important check is that usage is attributed to the intended token group, **not `Default`**.
+## Governed egress path
+The scripts wire the whole chain. Traffic from **pods in the `cost-lab` namespace** goes:
+pod → ambient dataplane → `GCPEgressPolicy` → `GCPBackend` → Secure Web Proxy → self-managed
+Agent Gateway (token policies) → Gemini.
+
+- **Only pods in that namespace are governed.** Run the governed agent as a pod in
+  `K8S_NAMESPACE` with `serviceAccountName: K8S_SA` and:
+  ```bash
+  COST_LAB_GATEWAY_MODE=regional_endpoint
+  COST_LAB_GATEWAY_REGION=<REGION>
+  ```
+  Running `python -m cost_lab` on your laptop goes straight to Google and is **not** governed.
+- **Internal traffic stays off the proxy.** Service, Pod and VPC CIDRs are excluded, so
+  in-cluster DNS, services and metadata traffic are unaffected. Add more ranges with
+  `EXTRA_EXCLUDE_CIDRS` if you have peered networks.
+- **Agent-to-Anywhere is default-deny.** The SWP rule only allows
+  `<REGION>-aiplatform.googleapis.com`. Anything else (including the `global` endpoint) is
+  denied and shows up as errors, not 429s.
+- **The cluster must support GKE ambient networking** (Preview) for the namespace label and
+  the `GCPBackend`/`GCPEgressPolicy` CRDs to take effect. If `kubectl apply` reports unknown
+  kinds, the CRDs are missing, which means ambient networking isn't enabled for the cluster.
+- **First run:** follow the checklist in `../policies/README.md` (section 6). The important
+  check is that usage is attributed to the intended token group, **not `Default`**.
 
 ## Manifests (`manifests/`)
 | File | Resource |
@@ -105,13 +143,17 @@ on the agent pod), and those APIs are in Preview. After wiring:
 | `swp_rule_allow_gemini.yaml` | SWP rule allowing only the regional aiplatform host |
 | `swp_gateway.yaml` | Secure Web Proxy `gateways/${SWP_NAME}` |
 | `agent_gateway.yaml` | Self-managed Agent Gateway (`protocols` follows the documented sample; check it for model traffic) |
-| `k8s_agent.yaml` | Namespace and ServiceAccount |
+| `k8s_agent.yaml` | Namespace (ambient-enabled) and ServiceAccount |
+| `swp_backend.yaml` | `GCPBackend` → regional Secure Web Proxy |
+| `egress_policy.yaml` | `GCPEgressPolicy` → `GCPBackend`, with internal CIDRs excluded |
 
 Templates use `${VAR}` placeholders. Only the lab's variables are substituted; the rest of your
 environment is never expanded into them.
 
 ## Manual reference (troubleshooting only)
 ```bash
+kubectl get namespace cost-lab --show-labels
+kubectl -n cost-lab get gcpbackend,gcpegresspolicy -o yaml
 gcloud beta  network-services agent-gateways describe "$GATEWAY_NAME" --location="$REGION"
 gcloud       network-services gateways describe "$SWP_NAME" --location="$REGION"
 gcloud alpha network-security token-aggregation-policies describe "$AGG_POLICY_NAME" --location="$REGION" --format=json
