@@ -29,11 +29,26 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _resolve_enterprise(default: bool = True) -> bool:
+    """Decide whether to use the enterprise (Vertex AI / Agent Platform) endpoint.
+
+    Precedence mirrors the google-genai SDK:
+      1. ``GOOGLE_GENAI_USE_ENTERPRISE`` (current variable) when set;
+      2. ``GOOGLE_GENAI_USE_VERTEXAI`` (deprecated, backward compatibility only);
+      3. ``default`` (enterprise).
+    """
+    for name in ("GOOGLE_GENAI_USE_ENTERPRISE", "GOOGLE_GENAI_USE_VERTEXAI"):
+        raw = os.getenv(name)
+        if raw is not None and raw.strip():
+            return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return default
+
+
 @dataclass(frozen=True)
 class Settings:
     project_id: str = field(default_factory=lambda: os.getenv("GOOGLE_CLOUD_PROJECT", ""))
     location: str = field(default_factory=lambda: os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"))
-    use_vertex_ai: bool = field(default_factory=lambda: _env_bool("GOOGLE_GENAI_USE_VERTEXAI", True))
+    use_enterprise: bool = field(default_factory=_resolve_enterprise)
     api_key: str = field(default_factory=lambda: os.getenv("GOOGLE_API_KEY", ""))
 
     # Models
@@ -69,6 +84,11 @@ class Settings:
     price_decision_input: float = field(
         default_factory=lambda: _env_float("PRICE_DECISION_INPUT_PER_M", 0.10)
     )
+
+    @property
+    def use_vertex_ai(self) -> bool:
+        """Deprecated alias for :attr:`use_enterprise`."""
+        return self.use_enterprise
 
 
 @lru_cache(maxsize=1)

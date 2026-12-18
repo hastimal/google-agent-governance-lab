@@ -81,9 +81,10 @@ gcloud services enable aiplatform.googleapis.com
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `GOOGLE_CLOUD_PROJECT` | — | Vertex AI project (required for live runs) |
-| `GOOGLE_CLOUD_LOCATION` | `us-central1` | Region (Decision 2 must be available there) |
-| `GOOGLE_GENAI_USE_VERTEXAI` | `true` | `false` → Gemini Developer API with `GOOGLE_API_KEY` |
+| `GOOGLE_CLOUD_PROJECT` | — | Google Cloud project for the enterprise endpoint (required for live runs) |
+| `GOOGLE_CLOUD_LOCATION` | `us-central1` (`.env.example` uses `global`) | Endpoint location; Decision 2 must be available there |
+| `GOOGLE_GENAI_USE_ENTERPRISE` | `true` | Enterprise endpoint (Vertex AI / Agent Platform) via ADC. `false` → Gemini Developer API with `GOOGLE_API_KEY` |
+| `GOOGLE_GENAI_USE_VERTEXAI` | — | **Deprecated.** Honored only when `GOOGLE_GENAI_USE_ENTERPRISE` is unset (same precedence as the google-genai SDK) |
 | `DECISION_LAB_GENERATIVE_MODEL` | `gemini-3.8-flash` | Router A model |
 | `DECISION_LAB_ADK_MODEL` | = generative model | Router B model |
 | `DECISION_LAB_THINKING_LEVEL` | `LOW` | Thinking level applied **identically** to A and B (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`; empty = model default). Not applicable to C (no generation). |

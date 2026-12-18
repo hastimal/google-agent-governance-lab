@@ -88,7 +88,7 @@ def run_benchmark(routers: Sequence[Router], cases: Sequence[EvalCase], *, repea
         "environment": {
             "python": platform.python_version(),
             "platform": platform.platform(),
-            "vertex_ai": s.use_vertex_ai,
+            "enterprise": s.use_enterprise,
             "location": s.location,
             "generative_model": s.generative_model,
             "adk_model": s.adk_model,
