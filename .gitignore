@@ -231,3 +231,7 @@ __marimo__/
 # 01-decision benchmark outputs
 01-decision/results/*
 !01-decision/results/.gitkeep
+
+# 02-cost experiment outputs
+02-cost/results/*
+!02-cost/results/.gitkeep

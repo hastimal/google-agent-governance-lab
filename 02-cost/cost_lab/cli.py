@@ -1,0 +1,144 @@
+"""Command-line interface.
+
+Examples::
+
+    python -m cost_lab run --dry-run                       # offline, simulated budget
+    python -m cost_lab run --mode ungoverned,governed --scenario all
+    python -m cost_lab run --mode governed --scenario runaway --budget 3000 --dry-run
+    python -m cost_lab list-scenarios
+    python -m cost_lab show-policy
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import sys
+
+from . import DEFAULT_RESULTS_DIR, DEFAULT_SCENARIOS, POLICY_DIR
+from .config import CostSettings
+from .runner import run_matrix
+from .scenarios import load_scenarios
+from .transports import MODES
+
+BAR = 30
+
+
+def _bar(used: int, budget: int | None) -> str:
+    if not budget:
+        return ""
+    frac = min(1.0, used / budget)
+    return "[" + "█" * int(frac * BAR) + "·" * (BAR - int(frac * BAR)) + f"] {used:,}/{budget:,}"
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="cost_lab", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--scenarios-file", default=str(DEFAULT_SCENARIOS))
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="run modes × scenarios")
+    r.add_argument("--mode", default=",".join(MODES), help=f"subset of {','.join(MODES)}")
+    r.add_argument("--scenario", default="all", help="comma list or 'all'")
+    r.add_argument("--budget", type=int, default=None,
+                   help="budget tokens (dry-run simulator; for live this must match the "
+                        "gateway TokenBudgetPolicy and is used for reporting only)")
+    r.add_argument("--max-steps", type=int, default=None, help="lab safety cap")
+    r.add_argument("--out", default=str(DEFAULT_RESULTS_DIR))
+    r.add_argument("--dry-run", action="store_true", help="offline fake model + simulated budget")
+    r.add_argument("-q", "--quiet", action="store_true", help="no per-step timeline")
+    sub.add_parser("list-scenarios")
+    sub.add_parser("show-policy", help="print sample gateway policy files")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        scenarios = load_scenarios(args.scenarios_file)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.cmd == "list-scenarios":
+        for s in scenarios.values():
+            print(f"{s.name:<12} max_steps={s.max_steps:<3} expect={s.expected_status:<16}"
+                  f"{s.description}")
+        return 0
+    if args.cmd == "show-policy":
+        for f in sorted(POLICY_DIR.glob("*.yaml")):
+            print(f"# ---- {f.name}\n{f.read_text()}")
+        return 0
+
+    cfg = CostSettings()
+    overrides = {}
+    if args.budget is not None:
+        overrides["budget_tokens"] = args.budget
+    if args.max_steps is not None:
+        overrides["max_steps"] = args.max_steps
+    if overrides:
+        cfg = dataclasses.replace(cfg, **overrides)
+
+    modes = [m.strip() for m in args.mode.split(",") if m.strip()]
+    names = list(scenarios) if args.scenario == "all" else [
+        n.strip() for n in args.scenario.split(",") if n.strip()]
+    unknown = [n for n in names if n not in scenarios] + [m for m in modes if m not in MODES]
+    if unknown:
+        print(f"error: unknown scenario/mode: {unknown}", file=sys.stderr)
+        return 2
+    if "governed" in modes and not args.dry_run and not cfg.gateway_url:
+        print("error: governed live mode needs COST_LAB_GATEWAY_URL "
+              "(see 02-cost/policies/README.md), or use --dry-run", file=sys.stderr)
+        return 2
+
+    state = {"budget": None}
+
+    def on_start(mode, sc, transport):
+        state["budget"] = cfg.budget_tokens if transport.governed else None
+        if not args.quiet:
+            print(f"\n▶ {mode.upper()} · {sc.name} · transport={transport.name}")
+
+    def on_step(rec):
+        if args.quiet:
+            return
+        if rec.status == "blocked":
+            who = "Agent Gateway" if rec.enforced_by == "agent_gateway" else "simulated budget"
+            print(f"  ⛔ step {rec.step:>2} BLOCKED by {who} (HTTP {rec.http_status}) at "
+                  f"{rec.cumulative_tokens:,} tokens — no further requests sent")
+            return
+        if rec.status == "error":
+            print(f"  ✖ step {rec.step:>2} ERROR {rec.error}")
+            return
+        tool = f"{rec.tool or 'final'}:{rec.tool_status or '-'}"
+        retry = " (retry)" if rec.tool_retry else ""
+        print(f"  step {rec.step:>2} {tool:<26} +{rec.step_tokens:>6,} tok "
+              f"{rec.latency_ms:>8.0f} ms  {_bar(rec.cumulative_tokens, state['budget'])}{retry}")
+
+    def on_done(r):
+        if not args.quiet:
+            s = r.summary()
+            print(f"  ⇒ {r.final_status.upper()}: {r.stop_reason} · {s['total_tokens']:,} tokens"
+                  f" · {s['requests_allowed']} allowed / {s['requests_blocked']} blocked")
+
+    report = run_matrix([scenarios[n] for n in names], modes, cfg, dry_run=args.dry_run,
+                        out_dir=args.out, on_start=on_start, on_step=on_step, on_done=on_done)
+
+    print("\n" + ("DRY RUN — fake model + simulated budget; NOT live results.\n"
+                  if args.dry_run else ""))
+    hdr = (f"{'mode':<11}{'scenario':<12}{'status':<19}{'steps':>6}{'allow':>6}{'block':>6}"
+           f"{'retry':>6}{'in_tok':>9}{'out_tok':>8}{'think':>7}{'total':>9}{'cost$*':>10}"
+           f"{'p50ms':>8}")
+    print(hdr + "\n" + "-" * len(hdr))
+    for s in report["runs"]:
+        p50 = s["latency"]["p50_ms"]
+        print(f"{s['mode']:<11}{s['scenario']:<12}{s['final_status']:<19}{s['agent_steps']:>6}"
+              f"{s['requests_allowed']:>6}{s['requests_blocked']:>6}"
+              f"{s['tool_retries'] + s['transport_retries']:>6}{s['input_tokens']:>9,}"
+              f"{s['output_tokens']:>8,}{s['thinking_tokens']:>7,}{s['total_tokens']:>9,}"
+              f"{s['est_cost_usd']:>10.5f}{(p50 or 0):>8.0f}")
+    print("* cost uses provisional PRICE_GENERATIVE_* constants")
+    print(f"\nResults written to {report['output_dir']}")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
