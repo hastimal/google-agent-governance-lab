@@ -24,14 +24,21 @@ STEP_FIELDS = [
 ]
 
 
+def effective_budget(scenario: Scenario, cfg: CostSettings) -> int:
+    return cfg.budget_override or scenario.budget_tokens
+
+
 def run_one(scenario: Scenario, mode: str, transport: Transport, cfg: CostSettings,
             on_step: Callable | None = None) -> RunResult:
     b = cfg.base
-    ledger = Ledger(budget_tokens=cfg.budget_tokens if transport.governed else None,
+    budget = effective_budget(scenario, cfg)
+    ledger = Ledger(budget_tokens=budget if transport.governed else None,
                     alert_pct=cfg.alert_pct, price_in_per_m=b.price_generative_input,
                     price_out_per_m=b.price_generative_output)
     agent = CostAgent(transport, ledger, cfg.max_steps, cfg.max_tokens_safety, on_step)
-    return agent.run(scenario, mode)
+    result = agent.run(scenario, mode)
+    result.token_group = scenario.token_group if transport.governed else None
+    return result
 
 
 def run_matrix(scenarios: Sequence[Scenario], modes: Sequence[str], cfg: CostSettings, *,
@@ -46,7 +53,9 @@ def run_matrix(scenarios: Sequence[Scenario], modes: Sequence[str], cfg: CostSet
     for mode in modes:
         for sc in scenarios:
             transport = (transport_factory(mode) if transport_factory
-                         else build_transport(mode, cfg, dry_run=dry_run))
+                         else build_transport(mode, cfg, dry_run=dry_run,
+                                              token_group=sc.token_group,
+                                              budget_tokens=effective_budget(sc, cfg)))
             if on_start:
                 on_start(mode, sc, transport)
             r = run_one(sc, mode, transport, cfg, on_step)
@@ -68,7 +77,10 @@ def run_matrix(scenarios: Sequence[Scenario], modes: Sequence[str], cfg: CostSet
             "gateway_configured": bool(cfg.gateway_url),
         },
         "limits": {
-            "budget_tokens": cfg.budget_tokens,
+            "budget_override": cfg.budget_override,
+            "scenario_budgets": {sc.name: effective_budget(sc, cfg) for sc in scenarios},
+            "token_groups": {sc.name: sc.token_group for sc in scenarios},
+            "token_group_header": cfg.token_group_header,
             "alert_pct": cfg.alert_pct,
             "lab_max_steps": cfg.max_steps,
             "lab_max_tokens_safety": cfg.max_tokens_safety,

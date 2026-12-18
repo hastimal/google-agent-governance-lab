@@ -40,8 +40,8 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--mode", default=",".join(MODES), help=f"subset of {','.join(MODES)}")
     r.add_argument("--scenario", default="all", help="comma list or 'all'")
     r.add_argument("--budget", type=int, default=None,
-                   help="budget tokens (dry-run simulator; for live this must match the "
-                        "gateway TokenBudgetPolicy and is used for reporting only)")
+                   help="override every scenario's budget (dry-run simulator; in live mode "
+                        "it is reporting only and must match the gateway pools)")
     r.add_argument("--max-steps", type=int, default=None, help="lab safety cap")
     r.add_argument("--out", default=str(DEFAULT_RESULTS_DIR))
     r.add_argument("--dry-run", action="store_true", help="offline fake model + simulated budget")
@@ -61,8 +61,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "list-scenarios":
         for s in scenarios.values():
-            print(f"{s.name:<12} max_steps={s.max_steps:<3} expect={s.expected_status:<16}"
-                  f"{s.description}")
+            print(f"{s.name:<12} group={s.token_group:<22} budget={s.budget_tokens:<6} "
+                  f"max_steps={s.max_steps:<3} expect={s.expected_status:<16}{s.description}")
         return 0
     if args.cmd == "show-policy":
         for f in sorted(POLICY_DIR.glob("*.yaml")):
@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = CostSettings()
     overrides = {}
     if args.budget is not None:
-        overrides["budget_tokens"] = args.budget
+        overrides["budget_override"] = args.budget
     if args.max_steps is not None:
         overrides["max_steps"] = args.max_steps
     if overrides:
@@ -93,9 +93,10 @@ def main(argv: list[str] | None = None) -> int:
     state = {"budget": None}
 
     def on_start(mode, sc, transport):
-        state["budget"] = cfg.budget_tokens if transport.governed else None
+        state["budget"] = (cfg.budget_override or sc.budget_tokens) if transport.governed else None
         if not args.quiet:
-            print(f"\n▶ {mode.upper()} · {sc.name} · transport={transport.name}")
+            group = f" · token_group={sc.token_group}" if transport.governed else ""
+            print(f"\n▶ {mode.upper()} · {sc.name} · transport={transport.name}{group}")
 
     def on_step(rec):
         if args.quiet:

@@ -44,9 +44,15 @@ class CostSettings:
     # Agent Gateway (mode B). The governed client sends Gemini traffic to this base URL.
     gateway_url: str = field(default_factory=lambda: os.getenv("COST_LAB_GATEWAY_URL", "").strip())
     gateway_headers: dict[str, str] = field(default_factory=_headers)
-    # Budget configured in the gateway TokenBudgetPolicy (reporting + dry-run simulator only;
-    # in live governed mode the GATEWAY enforces, never this client).
-    budget_tokens: int = field(default_factory=lambda: _int("COST_LAB_BUDGET_TOKENS", 5000))
+    # Request header the TokenAggregationPolicy matches to assign a token group.
+    # The governed client sets it to the scenario's `token_group` (one pool per scenario).
+    token_group_header: str = field(default_factory=lambda: os.getenv(
+        "COST_LAB_TOKEN_GROUP_HEADER", "x-cost-lab-token-group").strip())
+    # Optional global override of every scenario's budget (dry-run simulator + reporting).
+    # Unset -> use each scenario's `budget_tokens`, which must equal its gateway pool maxTokens.
+    # In live governed mode the GATEWAY enforces, never this client.
+    budget_override: int | None = field(default_factory=lambda: (
+        _int("COST_LAB_BUDGET_TOKENS", 0) or None))
     alert_pct: float = field(default_factory=lambda: _float("COST_LAB_ALERT_PCT", 0.8))
 
     # Client-side lab safety caps — keep ungoverned runs from really running away.

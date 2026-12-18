@@ -11,13 +11,27 @@ from .fake import FakeTransport, SimulatedBudgetTransport
 MODES = ("ungoverned", "governed")
 
 
+def gateway_headers(cfg: CostSettings, token_group: str | None) -> dict[str, str]:
+    """Static gateway headers + the per-scenario token-group header."""
+    headers = dict(cfg.gateway_headers)
+    if token_group:
+        headers[cfg.token_group_header] = token_group
+    return headers
+
+
 def build_transport(mode: str, cfg: CostSettings, *, dry_run: bool = False,
-                    client: Any | None = None) -> Transport:
+                    client: Any | None = None, token_group: str | None = None,
+                    budget_tokens: int | None = None) -> Transport:
+    """``token_group`` selects the gateway pool (governed live); ``budget_tokens`` sizes the
+    dry-run simulator (defaults to ``cfg.budget_override`` or 5000)."""
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}; choose from {MODES}")
     if dry_run:
         fake = FakeTransport()
-        return SimulatedBudgetTransport(fake, cfg.budget_tokens) if mode == "governed" else fake
+        if mode == "ungoverned":
+            return fake
+        budget = cfg.budget_override or budget_tokens or 5000
+        return SimulatedBudgetTransport(fake, budget)
 
     if mode == "ungoverned":
         from shared.genai_client import build_client
@@ -29,9 +43,13 @@ def build_transport(mode: str, cfg: CostSettings, *, dry_run: bool = False,
 
     from .gateway import GatewayTransport, build_gateway_client
 
-    gw_client = client or build_gateway_client(cfg.gateway_url, cfg.gateway_headers, cfg.base)
-    return GatewayTransport(gw_client, cfg.model, cfg.thinking_level,
-                            max_retries=cfg.transport_retries, timeout_s=cfg.timeout_s)
+    headers = gateway_headers(cfg, token_group)
+    gw_client = client or build_gateway_client(cfg.gateway_url, headers, cfg.base)
+    t = GatewayTransport(gw_client, cfg.model, cfg.thinking_level,
+                         max_retries=cfg.transport_retries, timeout_s=cfg.timeout_s)
+    t.token_group = token_group
+    return t
 
 
-__all__ = ["BLOCKED", "ERROR", "MODES", "OK", "LLMCall", "Transport", "build_transport"]
+__all__ = ["BLOCKED", "ERROR", "MODES", "OK", "LLMCall", "Transport", "build_transport",
+           "gateway_headers"]

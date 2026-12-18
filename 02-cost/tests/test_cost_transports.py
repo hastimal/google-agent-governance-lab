@@ -114,8 +114,8 @@ def test_build_gateway_client_routes_base_url(monkeypatch):
 
 def test_factory(cfg):
     assert isinstance(build_transport("ungoverned", cfg, dry_run=True), FakeTransport)
-    g = build_transport("governed", cfg, dry_run=True)
-    assert isinstance(g, SimulatedBudgetTransport) and g.budget_tokens == 5000 and g.governed
+    g = build_transport("governed", cfg, dry_run=True, budget_tokens=8000)
+    assert isinstance(g, SimulatedBudgetTransport) and g.budget_tokens == 8000 and g.governed
     assert isinstance(build_transport("ungoverned", cfg, client=_client([])), DirectTransport)
     gw = build_transport("governed", cfg, client=_client([]))
     assert isinstance(gw, GatewayTransport) and gw.governed

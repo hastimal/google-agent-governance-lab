@@ -12,5 +12,6 @@ def scenarios():
 
 @pytest.fixture
 def cfg():
-    return CostSettings(budget_tokens=5000, max_steps=25, max_tokens_safety=60000,
-                        gateway_url="", gateway_headers={})
+    return CostSettings(budget_override=None, max_steps=25, max_tokens_safety=60000,
+                        gateway_url="", gateway_headers={},
+                        token_group_header="x-cost-lab-token-group")

@@ -27,6 +27,14 @@ class Scenario(BaseModel):
     # Returned for every step after the script ends (runaway: never "done").
     after_script: Phase | None = None
     expected_status: str = "completed"
+    # Agent Gateway token group (sent as a request header) and its pool budget.
+    # Must match token_aggregation_policy.yaml / token_budget_policy.yaml.
+    token_group: str = Field(default="", pattern=r"^[a-z0-9-]*$")
+    budget_tokens: int = Field(default=5000, ge=1)
+
+    def model_post_init(self, _ctx) -> None:
+        if not self.token_group:
+            self.token_group = f"cost-lab-{self.name.replace('_', '-')}"
 
     def expanded(self) -> list[Phase]:
         return [p for p in self.script for _ in range(p.repeat)]
@@ -54,6 +62,8 @@ def load_scenarios(path: str | Path) -> dict[str, Scenario]:
         s = Scenario(**raw)
         if s.name in out:
             raise ValueError(f"duplicate scenario {s.name!r}")
+        if any(o.token_group == s.token_group for o in out.values()):
+            raise ValueError(f"token_group {s.token_group!r} reused; each scenario needs its own pool")
         if s.expected_requests() is None and s.after_script is None:
             raise ValueError(f"scenario {s.name!r} neither finishes nor defines after_script")
         out[s.name] = s

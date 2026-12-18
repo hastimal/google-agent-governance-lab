@@ -38,9 +38,11 @@ class RunResult:
     stop_reason: str
     ledger: Ledger
     decisions: list[dict] = field(default_factory=list)
+    token_group: str | None = None
 
     def summary(self) -> dict:
         return {"scenario": self.scenario, "mode": self.mode, "transport": self.transport,
+                "token_group": self.token_group,
                 "final_status": self.final_status, "stop_reason": self.stop_reason,
                 **self.ledger.summary()}
 

@@ -59,20 +59,28 @@ def test_input_tokens_grow_every_step(scenarios, cfg):
     assert all(b > a for a, b in zip(ins, ins[1:]))
 
 
-@pytest.mark.parametrize("name", ["repetitive", "retry_loop", "runaway"])
+@pytest.mark.parametrize("name", ["repetitive", "runaway"])
 def test_governed_blocks_expensive_scenarios(scenarios, cfg, name):
-    t = SimulatedBudgetTransport(FakeTransport(), cfg.budget_tokens)
+    t = SimulatedBudgetTransport(FakeTransport(), scenarios[name].budget_tokens)
     r = run_one(scenarios[name], "governed", t, cfg)
     s = r.summary()
     assert r.final_status == BLOCKED_BY_BUDGET
     assert s["requests_blocked"] == 1, "agent must stop after the first block"
     assert s["blocked_at_step"] == s["requests_attempted"]
-    assert s["tokens_at_block"] >= cfg.budget_tokens
+    assert s["tokens_at_block"] >= scenarios[name].budget_tokens
     assert s["alert_threshold_step"] is not None and s["alert_threshold_step"] < s["blocked_at_step"]
 
 
+def test_governed_retry_fits_its_larger_pool_but_not_default(scenarios, cfg):
+    sc = scenarios["retry_loop"]
+    ok = run_one(sc, "governed", SimulatedBudgetTransport(FakeTransport(), sc.budget_tokens), cfg)
+    assert sc.budget_tokens == 8000 and ok.final_status == COMPLETED
+    small = run_one(sc, "governed", SimulatedBudgetTransport(FakeTransport(), 5000), cfg)
+    assert small.final_status == BLOCKED_BY_BUDGET
+
+
 def test_governed_normal_completes_within_budget(scenarios, cfg):
-    t = SimulatedBudgetTransport(FakeTransport(), cfg.budget_tokens)
+    t = SimulatedBudgetTransport(FakeTransport(), scenarios["normal"].budget_tokens)
     r = run_one(scenarios["normal"], "governed", t, cfg)
     assert r.final_status == COMPLETED and r.summary()["threshold_reached"] is False
 
@@ -81,7 +89,7 @@ def test_governed_uses_fewer_tokens_than_ungoverned(scenarios, cfg):
     for name in ("repetitive", "runaway"):
         u = run_one(scenarios[name], "ungoverned", FakeTransport(), cfg).summary()
         g = run_one(scenarios[name], "governed",
-                    SimulatedBudgetTransport(FakeTransport(), cfg.budget_tokens), cfg).summary()
+                    SimulatedBudgetTransport(FakeTransport(), scenarios[name].budget_tokens), cfg).summary()
         assert g["total_tokens"] < u["total_tokens"]
 
 

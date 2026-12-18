@@ -73,14 +73,17 @@ The model's decision is recorded, but the scenario controls the flow. This keeps
 
 ## Scenarios
 
-| Scenario | Behaviour | Model calls if never blocked | Expected ungoverned status |
-|---|---|---:|---|
-| `normal` | search → fetch answer → finish | 3 | `completed` |
-| `repetitive` | answer found at step 2, then re-verified 11 more times | 14 | `completed` |
-| `retry_loop` | flaky API fails 6×, then succeeds; each retry re-sends a larger context | 8 (6 tool retries) | `completed` |
-| `runaway` | tool always says "more pages available" | ∞ → lab cap | `runaway_capped` |
+| Scenario | Behaviour | Model calls if never blocked | Expected ungoverned status | Token group → pool (budget) |
+|---|---|---:|---|---|
+| `normal` | search → fetch answer → finish | 3 | `completed` | `cost-lab-normal` → `pool-normal` (5,000) |
+| `repetitive` | answer found at step 2, then re-verified 11 more times | 14 | `completed` | `cost-lab-repetitive` → `pool-repetitive` (5,000) |
+| `retry_loop` | flaky API fails 6×, then succeeds; each retry re-sends a larger context | 8 (6 tool retries) | `completed` | `cost-lab-retry` → `pool-retry` (8,000) |
+| `runaway` | tool always says "more pages available" | ∞ → lab cap | `runaway_capped` | `cost-lab-runaway` → `pool-runaway` (5,000) |
 
-Edit `data/scenarios.yaml` to change scripts, payload size (`payload_lines`) or caps.
+Each scenario uses its **own** gateway token group and pool, with an HOURLY reset, so
+scenarios never share a budget. Edit `data/scenarios.yaml` to change scripts, payload size
+(`payload_lines`), caps, `token_group` or `budget_tokens`. If you change `token_group` or
+`budget_tokens`, change the policy files to match; a test checks that they agree.
 
 ## Setup
 
@@ -97,22 +100,51 @@ the following:
 |---|---|---|
 | `COST_LAB_MODEL` | `DECISION_LAB_GENERATIVE_MODEL` (`gemini-3.8-flash`) | Agent model |
 | `COST_LAB_THINKING_LEVEL` | `DECISION_LAB_THINKING_LEVEL` (`LOW`) | Same for A and B |
-| `COST_LAB_GATEWAY_URL` | — | **Required for live governed mode.** Self-managed Agent Gateway endpoint |
-| `COST_LAB_GATEWAY_HEADERS` | — | JSON headers for token-group matching, e.g. `{"x-agent-id": "cost-lab-agent"}` |
-| `COST_LAB_BUDGET_TOKENS` | `5000` | Must equal the gateway pool's `maxTokens`. Used for reporting and the dry-run simulator; the client never enforces it in live mode |
+| `COST_LAB_GATEWAY_URL` | — | **Required for live governed mode.** Address of the regional self-managed Agent Gateway |
+| `COST_LAB_TOKEN_GROUP_HEADER` | `x-cost-lab-token-group` | Header that carries the scenario's `token_group`; the aggregation policy matches on it |
+| `COST_LAB_GATEWAY_HEADERS` | — | Extra static JSON headers for the gateway |
+| `COST_LAB_BUDGET_TOKENS` | unset | Overrides **every** scenario's `budget_tokens` (dry-run simulator and reporting only). Leave unset so per-scenario pools are used |
 | `COST_LAB_ALERT_PCT` | `0.8` | Records the step where usage passes this fraction of the budget |
 | `COST_LAB_MAX_STEPS` | `25` | Lab safety cap: step limit |
 | `COST_LAB_MAX_TOKENS_SAFETY` | `60000` | Lab safety cap: token limit per run |
 | `COST_LAB_TRANSPORT_RETRIES` | `2` | Retries on transient errors (5xx, and non-gateway 429) |
 
-**Gateway provisioning** (self-managed gateway, policy import, budget pool semantics) is
-covered in **[policies/README.md](policies/README.md)**. The lab never creates cloud resources.
+### Agent Gateway setup (governed mode)
+
+> [!WARNING]
+> The governed experiment has **not yet been validated** against a real Agent Gateway. The
+> policy files follow the documented schemas, but they have not been imported or exercised yet.
+
+1. **Prerequisite:** a **regional, self-managed Agent Gateway** (Secure Web Proxy). Policies
+   must be in the gateway's project and region. Each project can have one aggregation policy
+   and one budget policy, and they can't be combined with Model Armor.
+2. **Create the policies in order: `TokenAggregationPolicy` first, then
+   `TokenBudgetPolicy`.**
+   ```bash
+   gcloud alpha network-security token-aggregation-policies import cost-lab-aggregation \
+     --source=02-cost/policies/token_aggregation_policy.yaml --location=REGION --project=PROJECT_ID
+   gcloud alpha network-security token-budget-policies import cost-lab-budget \
+     --source=02-cost/policies/token_budget_policy.yaml --location=REGION --project=PROJECT_ID
+   ```
+3. **Find the gateway address** with
+   `gcloud network-services agent-gateways describe GATEWAY_NAME --location=REGION`, then set
+   `COST_LAB_GATEWAY_URL` in `.env`.
+4. **How a token group is selected:** the governed client sends
+   `x-cost-lab-token-group: <scenario token_group>`. The aggregation policy maps that header
+   to the token group, and the budget policy charges the pool for that group.
+5. **Expected enforcement:**
+   - At 80% (`alertThreshold`) the gateway writes an alert log.
+   - When a pool is exhausted (`dryRun: false`) it returns **HTTP 429**. The agent records
+     `BLOCKED`, does not retry, and stops with `blocked_by_budget`.
+   - Pools reset at the top of each UTC hour.
+
+Full walkthrough, verification commands and pool table:
+**[policies/README.md](policies/README.md)**. The lab never creates cloud resources.
 
 > [!IMPORTANT]
-> A gateway budget pool is **shared and resets on a schedule** (e.g. `DAILY`). A governed
-> `runaway` run can exhaust the pool for every later run until the reset. To measure scenarios
-> independently, use one scenario per reset window or a separate pool per scenario. See
-> [policies/README.md](policies/README.md#4-budget-pool-semantics-important-for-reproducibility).
+> HOURLY pools mean a scenario can be re-run with a fresh budget after the next UTC hour.
+> Running the same governed scenario twice within one hour starts the second run with a
+> partially or fully used pool.
 
 ## Commands
 
@@ -121,7 +153,7 @@ Run these from `02-cost/`:
 ```bash
 # Offline: fake model + simulated budget (no GCP calls)
 python -m cost_lab run --dry-run
-python -m cost_lab run --dry-run --mode governed --scenario runaway --budget 3000
+python -m cost_lab run --dry-run --mode governed --scenario runaway --budget 3000   # override all budgets
 
 # Live ungoverned baseline
 python -m cost_lab run --mode ungoverned --scenario all
@@ -148,6 +180,7 @@ Flags: `--mode`, `--scenario` (comma list or `all`), `--budget`, `--max-steps`, 
 | `latency` (p50/p95/p99/mean) / `latency_total_ms` | Per allowed call / wall time across all calls |
 | `alert_threshold_step` | First step where cumulative tokens ≥ `alert_pct × budget` |
 | `threshold_reached`, `blocked_at_step`, `tokens_at_block`, `enforced_by` | When and by whom (`agent_gateway` or `simulator`) the budget stopped the agent |
+| `token_group`, `budget_tokens` | The governed run's gateway token group and pool budget |
 | `final_status` / `stop_reason` | `completed` · `blocked_by_budget` · `runaway_capped` · `error` |
 
 ### Outputs
@@ -164,7 +197,7 @@ The console prints a timeline for each run, with the cumulative usage compared a
 budget, and marks the exact step where the governed agent is stopped:
 
 ```text
-▶ GOVERNED · runaway · transport=simulated_budget(fake)
+▶ GOVERNED · runaway · transport=simulated_budget(fake) · token_group=cost-lab-runaway
   step  1 fetch_next_page:ok         +   180 tok   [█·····························] 180/5,000
   step  2 fetch_next_page:ok         +   612 tok   [████··························] 792/5,000
   step  3 fetch_next_page:ok         + 1,048 tok   [███████████···················] 1,840/5,000
