@@ -99,8 +99,12 @@ class FakeSessionService:
     def __init__(self):
         self.created = []
 
-    def create_session_sync(self, **kw):
+    async def create_session(self, **kw):
         self.created.append(kw)
+        return SimpleNamespace(id=kw["session_id"])
+
+    def create_session_sync(self, **kw):  # must NOT be used any more
+        raise AssertionError("deprecated sync session API called")
 
 
 class FakeEvent:
@@ -115,10 +119,16 @@ class FakeEvent:
 class FakeRunner:
     def __init__(self):
         self.session_service = FakeSessionService()
+        self.run_calls = []
 
-    def run(self, **kw):
+    def run(self, **kw):  # must NOT be used any more
+        raise AssertionError("sync Runner.run called")
+
+    async def run_async(self, **kw):
+        self.run_calls.append(kw)
         um = SimpleNamespace(prompt_token_count=500, candidates_token_count=20,
                              thoughts_token_count=0)
+        yield FakeEvent(usage=um)  # intermediate event: tokens summed across events
         yield FakeEvent(text='{"route": "human_escalation", "confidence": 0.7}', final=True,
                         usage=um)
 
@@ -128,9 +138,42 @@ def test_adk_router_uses_fresh_session_per_query(routes):
     r = AdkRouter(routes, model="gemini-3.8-flash", runner=runner)
     d1 = r.route("manager now")
     r.route("again")
-    assert d1.route == "human_escalation" and d1.valid and d1.usage.input_tokens == 500
+    assert d1.route == "human_escalation" and d1.valid and d1.usage.input_tokens == 1000
+    assert d1.usage.output_tokens == 40 and d1.latency_ms > 0
     ids = [c["session_id"] for c in runner.session_service.created]
     assert len(set(ids)) == 2
+    assert [c["session_id"] for c in runner.run_calls] == ids  # run uses the fresh session
+
+
+def test_adk_router_thread_safe_under_concurrency(routes, cases):
+    from decision_lab.runner import evaluate_router
+
+    runner = FakeRunner()
+    r = AdkRouter(routes, model="m", runner=runner)
+    res = evaluate_router(r, cases[:20], concurrency=8)
+    assert all(x.error is None for x in res)
+    assert len({c["session_id"] for c in runner.session_service.created}) == 20
+    r.close()
+
+
+def test_adk_router_emits_no_deprecation_warning(routes, caplog):
+    """ADK logs (not warns) 'Deprecated. Please migrate to the async method.'"""
+    pytest.importorskip("google.adk")
+    import logging
+
+    real = AdkRouter(routes, model="m")
+    r = AdkRouter(routes, model="m", runner=FakeRunner())
+    r.runner.session_service = real.runner.session_service  # real InMemorySessionService
+    with caplog.at_level(logging.DEBUG):
+        d = r.route("manager now")
+    assert d.error is None, d.error
+    assert "Please migrate to the async method" not in caplog.text
+
+    # sanity: the sync API really does emit it, so this test can detect regressions
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        real.runner.session_service.create_session_sync(app_name="a", user_id="u")
+    assert "Please migrate to the async method" in caplog.text
 
 
 def test_thinking_level_applied_to_generative(routes):
