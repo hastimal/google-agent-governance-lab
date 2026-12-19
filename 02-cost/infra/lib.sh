@@ -29,7 +29,14 @@ CLUSTER_NAME="${CLUSTER_NAME:-cost-lab-cluster}"
 SWP_NAME="${SWP_NAME:-cost-lab-swp}"
 SWP_POLICY_NAME="${SWP_POLICY_NAME:-cost-lab-swp-policy}"
 SWP_ADDRESS="${SWP_ADDRESS:-10.10.0.100}"
+SWP_CA_POOL="${SWP_CA_POOL:-cost-lab-swp-ca-pool}"
+SWP_ROOT_CA="${SWP_ROOT_CA:-cost-lab-swp-root-ca}"
+SWP_CERT_NAME="${SWP_CERT_NAME:-cost-lab-swp-cert}"
+TRUST_CONFIG_NAME="${TRUST_CONFIG_NAME:-cost-lab-swp-trust}"
+SERVER_TLS_POLICY_NAME="${SERVER_TLS_POLICY_NAME:-cost-lab-swp-server-tls}"
+TLS_INSPECTION_POLICY_NAME="${TLS_INSPECTION_POLICY_NAME:-cost-lab-swp-tls-inspection}"
 GATEWAY_NAME="${GATEWAY_NAME:-cost-governance-gateway}"
+AUTHZ_POLICY_NAME="${AUTHZ_POLICY_NAME:-cost-lab-allow-vertex}"
 AGG_POLICY_NAME="${AGG_POLICY_NAME:-cost-lab-aggregation}"
 BUDGET_POLICY_NAME="${BUDGET_POLICY_NAME:-cost-lab-budget}"
 K8S_NAMESPACE="${K8S_NAMESPACE:-cost-lab}"
@@ -38,14 +45,16 @@ SWP_BACKEND_NAME="${SWP_BACKEND_NAME:-cost-lab-swp-backend}"
 EGRESS_POLICY_NAME="${EGRESS_POLICY_NAME:-cost-lab-egress}"
 EXTRA_EXCLUDE_CIDRS="${EXTRA_EXCLUDE_CIDRS:-}"   # space-separated extra internal CIDRs
 AMBIENT_LABEL="networking.gke.io/dataplane-mode"
-# GKE metadata server. Workload Identity Federation for GKE (ADC in the pod) talks to it at
-# 169.254.169.254; on Dataplane V2 + ambient egress it MUST bypass the SWP redirection or
-# token fetches fail ("Connection reset by peer"). Always excluded; not configurable.
+# Explicit internal exclusion for GKE metadata locality (169.254.169.254/32). Kept as our lab's
+# explicit internal exclusion alongside Service/Pod/VPC CIDRs, not claimed as verbatim from
+# Google's minimal Agent Gateway sample.
 GKE_METADATA_CIDR="169.254.169.254/32"
+ISTIO_SIDECAR_EXCL_ANN="traffic.sidecar.istio.io/excludeOutboundIPRanges"
 
-# Agent Identity for governed Agent Gateway workloads (Job + metadata smoke Pod)
+# Agent Identity for governed Agent Gateway workloads (runner + metadata smoke Deployment)
 RUNNER_NAME="${RUNNER_NAME:-cost-lab-runner}"
 SMOKE_DEPLOYMENT_NAME="${SMOKE_DEPLOYMENT_NAME:-cost-lab-metadata-smoke}"
+PLAIN_CLIENT_NAME="${PLAIN_CLIENT_NAME:-cost-lab-plain-client}"
 SPIFFE_VOLUME="gke-workload-spiffe-credentials"   # injected by inject-podcertificates
 SPIFFE_DIR="/var/run/secrets/workload-spiffe-credentials"
 CRED_BUNDLE_FILE="x509.credential-bundle.private-key.pem"  # cert chain + Pod private key
@@ -76,6 +85,13 @@ IMAGE_NAME="${IMAGE_NAME:-cost-lab}"
 IMAGE_FILE="${STATE_DIR}/image.txt"
 COST_LAB_MODEL="${COST_LAB_MODEL:-gemini-3.8-flash}"
 COST_LAB_THINKING_LEVEL="${COST_LAB_THINKING_LEVEL:-LOW}"
+# Runtime-bound tokens (Agent Identity):
+#   false (Path B, default): explicitly sets GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=false so ADC
+#     uses the standard regional endpoint (${REGION}-aiplatform.googleapis.com), matching the
+#     simplest L4 SNI AuthzPolicy on the Agent Gateway.
+#   true  (Path A):          google-auth uses certificate-bound tokens against
+#     ${REGION}-aiplatform.mtls.googleapis.com, so AuthzPolicy allows that mTLS SNI instead.
+ENABLE_RUNTIME_BOUND_TOKEN="${COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN:-false}"
 SCENARIOS="normal repetitive retry_loop runaway"
 
 # Budget enforcement for governed runs (never switched automatically):
@@ -86,9 +102,12 @@ ACCESS_FILE="${STATE_DIR}/token_policy_access.txt"
 LAB_MODE_WARNING="LAB ENFORCEMENT MODE: token budgets are enforced by the experiment controller, not Google Agent Gateway."
 
 REQUIRED_APIS="compute.googleapis.com container.googleapis.com networkservices.googleapis.com \
-networksecurity.googleapis.com certificatemanager.googleapis.com aiplatform.googleapis.com \
-agentregistry.googleapis.com logging.googleapis.com monitoring.googleapis.com \
-artifactregistry.googleapis.com cloudbuild.googleapis.com iam.googleapis.com"
+networksecurity.googleapis.com certificatemanager.googleapis.com privateca.googleapis.com \
+gkehub.googleapis.com trafficdirector.googleapis.com telemetry.googleapis.com \
+serviceextensions.googleapis.com iap.googleapis.com modelarmor.googleapis.com \
+aiplatform.googleapis.com agentregistry.googleapis.com logging.googleapis.com \
+monitoring.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com \
+iam.googleapis.com"
 
 # ---- output (all to stderr, so stdout stays clean for machine-readable values) ------------
 log()  { printf '\033[1;34m==>\033[0m %s\n' "$*" >&2; }
@@ -126,10 +145,12 @@ print_config() {
   cat <<EOF
   PROJECT_ID=$PROJECT_ID  REGION=$REGION
   NETWORK=$NETWORK  SUBNET=$SUBNET ($SUBNET_RANGE)  PROXY_SUBNET=$PROXY_SUBNET ($PROXY_SUBNET_RANGE)
-  CLUSTER_NAME=$CLUSTER_NAME  SWP_NAME=$SWP_NAME  SWP_POLICY_NAME=$SWP_POLICY_NAME
+  CLUSTER_NAME=$CLUSTER_NAME  SWP_NAME=$SWP_NAME ($SWP_ADDRESS)  SWP_POLICY_NAME=$SWP_POLICY_NAME
+  SWP_MTLS: ca_pool=$SWP_CA_POOL  cert=$SWP_CERT_NAME  trust=$TRUST_CONFIG_NAME  tls=$SERVER_TLS_POLICY_NAME
   CLUSTER: $MACHINE_TYPE x$NUM_NODES in $NODE_ZONE, $DISK_TYPE ${DISK_SIZE_GB}GB, $RELEASE_CHANNEL, GKE >= $MIN_GKE_VERSION
   RECREATE_CLUSTER=${RECREATE_CLUSTER:-no}  REPLACE_WRONG_GATEWAY=${REPLACE_WRONG_GATEWAY:-no}
-  GATEWAY_NAME=$GATEWAY_NAME  AGG_POLICY_NAME=$AGG_POLICY_NAME  BUDGET_POLICY_NAME=$BUDGET_POLICY_NAME
+  GATEWAY_NAME=$GATEWAY_NAME  AUTHZ_POLICY_NAME=$AUTHZ_POLICY_NAME (SNI=$(vertex_endpoint_host), bound_token=$ENABLE_RUNTIME_BOUND_TOKEN)
+  TOKEN_POLICIES: $AGG_POLICY_NAME / $BUDGET_POLICY_NAME
 EOF
 }
 
@@ -147,17 +168,23 @@ was_created_by_lab() { grep -qxF "$1" "$STATE_FILE" 2>/dev/null; }
 # render <template> <output>: substitute ONLY the lab's ${VARS} (never the whole env)
 render() {
   mkdir -p "$(dirname "$2")"
+  VERTEX_ENDPOINT_HOST="$(vertex_endpoint_host)"
   export PROJECT_ID REGION NETWORK SUBNET CLUSTER_NAME SWP_NAME SWP_POLICY_NAME SWP_ADDRESS \
+    SWP_CA_POOL SWP_ROOT_CA SWP_CERT_NAME TRUST_CONFIG_NAME SERVER_TLS_POLICY_NAME \
+    TLS_INSPECTION_POLICY_NAME AUTHZ_POLICY_NAME VERTEX_ENDPOINT_HOST ENABLE_RUNTIME_BOUND_TOKEN \
     GATEWAY_NAME K8S_NAMESPACE K8S_SA SWP_BACKEND_NAME EGRESS_POLICY_NAME EXCLUDE_CIDRS_YAML \
     AGENT_GATEWAY_PROTOCOLS_YAML IMAGE \
     COST_LAB_MODEL COST_LAB_THINKING_LEVEL ENFORCEMENT_MODE NATIVE_TOKEN_POLICY_AVAILABLE \
-    PROJECT_NUMBER SMOKE_DEPLOYMENT_NAME SMOKE_IMAGE RUNNER_NAME
+    PROJECT_NUMBER SMOKE_DEPLOYMENT_NAME PLAIN_CLIENT_NAME SMOKE_IMAGE RUNNER_NAME
   envsubst '${PROJECT_ID} ${REGION} ${NETWORK} ${SUBNET} ${CLUSTER_NAME} ${SWP_NAME} \
-${SWP_POLICY_NAME} ${SWP_ADDRESS} ${GATEWAY_NAME} ${K8S_NAMESPACE} ${K8S_SA} \
+${SWP_POLICY_NAME} ${SWP_ADDRESS} ${SWP_CA_POOL} ${SWP_ROOT_CA} ${SWP_CERT_NAME} \
+${TRUST_CONFIG_NAME} ${SERVER_TLS_POLICY_NAME} ${TLS_INSPECTION_POLICY_NAME} \
+${AUTHZ_POLICY_NAME} ${VERTEX_ENDPOINT_HOST} ${ENABLE_RUNTIME_BOUND_TOKEN} \
+${GATEWAY_NAME} ${K8S_NAMESPACE} ${K8S_SA} \
 ${SWP_BACKEND_NAME} ${EGRESS_POLICY_NAME} ${EXCLUDE_CIDRS_YAML} ${AGENT_GATEWAY_PROTOCOLS_YAML} \
 ${IMAGE} ${COST_LAB_MODEL} \
 ${COST_LAB_THINKING_LEVEL} ${ENFORCEMENT_MODE} ${NATIVE_TOKEN_POLICY_AVAILABLE} ${PROJECT_NUMBER} \
-${SMOKE_DEPLOYMENT_NAME} ${SMOKE_IMAGE} ${RUNNER_NAME}' < "$1" > "$2"
+${SMOKE_DEPLOYMENT_NAME} ${PLAIN_CLIENT_NAME} ${SMOKE_IMAGE} ${RUNNER_NAME}' < "$1" > "$2"
 }
 
 # ---- Agent Gateway protocol schema ---------------------------------------------------------
@@ -333,8 +360,33 @@ check_ambient_crds() {
 # Workload Identity Federation principal for the agent's Kubernetes service account
 wi_principal() {
   local num
-  num="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+  num="$(project_number)"
   echo "principal://iam.googleapis.com/projects/${num}/locations/global/workloadIdentityPools/${PROJECT_ID}.svc.id.goog/subject/ns/${K8S_NAMESPACE}/sa/${K8S_SA}"
+}
+
+# Agent Identity IAM principal for the governed workload Pod (used when Pod has spiffe-identity-type=agent-identity)
+agent_identity_principal() {
+  local num
+  num="$(project_number)"
+  echo "principal://agents.global.proj-${num}.system.id.goog/resources/container/projects/${num}/locations/${REGION}/clusters/${CLUSTER_NAME}/ns/${K8S_NAMESPACE}/sa/${K8S_SA}"
+}
+
+# validate_runtime_bound_token_mode: must be explicit "true" (Path A) or "false" (Path B)
+validate_runtime_bound_token_mode() {
+  case "$ENABLE_RUNTIME_BOUND_TOKEN" in
+    true|false) ;;
+    *) die "COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN='$ENABLE_RUNTIME_BOUND_TOKEN' is invalid; use true or false";;
+  esac
+}
+
+# vertex_endpoint_host: regional Vertex AI SNI matching COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN
+vertex_endpoint_host() {
+  validate_runtime_bound_token_mode
+  if [ "$ENABLE_RUNTIME_BOUND_TOKEN" = true ]; then
+    echo "${REGION}-aiplatform.mtls.googleapis.com"
+  else
+    echo "${REGION}-aiplatform.googleapis.com"
+  fi
 }
 
 valid_scenario() { case " $SCENARIOS " in *" $1 "*) return 0;; *) return 1;; esac; }
@@ -355,10 +407,12 @@ runner_pod() {
     2>/dev/null | head -1
 }
 
-# runner_exec_cmd <scenario>: argv (one per line) for the in-Pod benchmark; mode passed explicitly
+# runner_exec_cmd <scenario>: argv (one per line) for the in-Pod benchmark; mode + bound-token choice passed explicitly
 runner_exec_cmd() {
+  validate_runtime_bound_token_mode
   printf '%s\n' env "COST_LAB_ENFORCEMENT_MODE=$ENFORCEMENT_MODE" \
     "COST_LAB_NATIVE_TOKEN_POLICY_AVAILABLE=$NATIVE_TOKEN_POLICY_AVAILABLE" \
+    "GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=$ENABLE_RUNTIME_BOUND_TOKEN" \
     python -m cost_lab run --mode governed --scenario "$1" --emit-json --out /tmp/results
 }
 
@@ -540,11 +594,12 @@ expected_agent_identity() {
 
 # check_agent_identity_annotations <rendered manifest> <yaml path to annotations>:
 # prints one problem per line (empty = OK). Path: "pod_template" (Deployment) or "pod" (Pod).
+# Also asserts the legacy Istio sidecar annotation is NOT present on GKE Ambient workloads.
 check_agent_identity_annotations() {
-  "$LAB_PYTHON" - "$1" "$2" "$(expected_agent_identity)" <<'PY'
+  "$LAB_PYTHON" - "$1" "$2" "$(expected_agent_identity)" "$ISTIO_SIDECAR_EXCL_ANN" <<'PY'
 import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
-where, ident = sys.argv[2], sys.argv[3]
+where, ident, dead_ann = sys.argv[2], sys.argv[3], sys.argv[4]
 meta = doc["spec"]["template"]["metadata"] if where == "pod_template" else doc["metadata"]
 ann = meta.get("annotations") or {}
 want = {"iam.gke.io/spiffe-identity-type": "agent-identity",
@@ -554,28 +609,117 @@ for k, v in want.items():
     got = ann.get(k)
     if got != v:
         print(f"annotation {k}={got!r}, expected {v!r}")
+if dead_ann in ann:
+    print(f"dead Istio sidecar annotation {dead_ann} present (not used by GKE Ambient)")
 PY
 }
 
 # check_runner_deployment <rendered runner_deployment.yaml>: one problem per line (empty = OK)
 check_runner_deployment() {
-  "$LAB_PYTHON" - "$1" "$K8S_NAMESPACE" "$K8S_SA" "$AGENT_REGISTRY_LABEL" <<'PY'
+  validate_runtime_bound_token_mode
+  "$LAB_PYTHON" - "$1" "$K8S_NAMESPACE" "$K8S_SA" "$AGENT_REGISTRY_LABEL" \
+    "$ENABLE_RUNTIME_BOUND_TOKEN" "$ISTIO_SIDECAR_EXCL_ANN" <<'PY'
 import sys, yaml
-d = yaml.safe_load(open(sys.argv[1])); ns, sa, reg = sys.argv[2:5]
+d = yaml.safe_load(open(sys.argv[1])); ns, sa, reg, bound_tok, dead_ann = sys.argv[2:7]
 p = []
 if d.get("kind") != "Deployment": p.append(f"kind is {d.get('kind')!r}, expected Deployment")
 if d["metadata"].get("namespace") != ns: p.append(f"namespace {d['metadata'].get('namespace')!r} != {ns!r} (would NOT be governed)")
 if (d["metadata"].get("labels") or {}).get(reg) != "AGENT": p.append(f"Deployment label {reg}=AGENT missing")
 spec = d["spec"]
 if spec.get("replicas") != 1: p.append(f"replicas {spec.get('replicas')} != 1")
+ann = (spec["template"].get("metadata") or {}).get("annotations") or {}
+if dead_ann in ann: p.append(f"dead Istio sidecar annotation {dead_ann} present on runner pod template")
 pod = spec["template"]["spec"]
 if pod.get("serviceAccountName") != sa: p.append(f"serviceAccountName {pod.get('serviceAccountName')!r} != {sa!r}")
 c = pod["containers"][0]
 if c.get("command") != ["sleep", "infinity"]: p.append(f"container must idle (sleep infinity), got {c.get('command')}")
 env = {e["name"]: e.get("value") for e in c.get("env", [])}
 if env.get("COST_LAB_GATEWAY_MODE") != "regional_endpoint": p.append("COST_LAB_GATEWAY_MODE != regional_endpoint")
+if env.get("GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN") != bound_tok:
+    p.append(f"GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN={env.get('GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN')!r}, expected {bound_tok!r}")
 if any("KEY" in k.upper() for k in env): p.append("manifest references an API key")
 print("\n".join(p))
 PY
+}
+
+# ---- SWP frontend mTLS & Agent Gateway AuthzPolicy helpers ---------------------------------
+# build_trust_config_yaml <ca_pem_file> [<additional_pem_file> ...] <output_yaml>
+# Formats one or more PEM files (splitting multi-cert bundles cleanly) into Certificate Manager
+# TrustConfig schema (`trustStores[0].trustAnchors[*].pemCertificate`). Never prints PEM material.
+build_trust_config_yaml() {
+  "$LAB_PYTHON" - "$@" <<'PY'
+import re, sys, yaml
+*pem_files, out_path = sys.argv[1:]
+anchors, seen = [], set()
+for pf in pem_files:
+    text = open(pf, encoding="utf-8").read()
+    for blk in re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", text, re.S):
+        norm = blk.strip() + "\n"
+        if norm not in seen:
+            seen.add(norm)
+            anchors.append({"pemCertificate": norm})
+if not anchors:
+    sys.exit("no PEM certificates found to build TrustConfig")
+with open(out_path, "w", encoding="utf-8") as fh:
+    yaml.safe_dump({"trustStores": [{"trustAnchors": anchors}]}, fh, sort_keys=False)
+PY
+}
+
+# ensure_wi_pool_shared_ca: verify ${PROJECT_ID}.svc.id.goog has useDefaultSharedCa: true;
+# if missing/false, configure it idempotently with `gcloud iam workload-identity-pools update`.
+ensure_wi_pool_shared_ca() {
+  local pool="${PROJECT_ID}.svc.id.goog" f="$BUILD_DIR/wi_pool_ca.yaml"
+  mkdir -p "$BUILD_DIR"
+  gcloud iam workload-identity-pools describe "$pool" --location=global \
+    --project="$PROJECT_ID" --format='yaml(inlineCertificateIssuanceConfig)' > "$f"
+  if "$LAB_PYTHON" "$INFRA_DIR/swp_check.py" shared-ca "$f" >/dev/null 2>&1; then
+    skip "Workload Identity pool $pool (useDefaultSharedCa=true)"
+    return 0
+  fi
+  gcloud iam workload-identity-pools update "$pool" --location=global \
+    --use-default-shared-ca --project="$PROJECT_ID" >/dev/null
+  gcloud iam workload-identity-pools describe "$pool" --location=global \
+    --project="$PROJECT_ID" --format='yaml(inlineCertificateIssuanceConfig)' > "$f"
+  "$LAB_PYTHON" "$INFRA_DIR/swp_check.py" shared-ca "$f" \
+    || die "Workload Identity pool $pool still lacks useDefaultSharedCa=true after update"
+  ok "Workload Identity pool $pool updated (useDefaultSharedCa=true)"
+}
+
+# extract_cluster_spiffe_trust_bundle <dest_pem>: if the cluster has an Agent Identity pod or
+# can briefly read `<TRUST_DOMAIN>.spiffe-trust-bundle.pem`, append that public root CA anchor
+# so TrustConfig covers both the Private CA root and the GKE SPIFFE trust domain root.
+extract_cluster_spiffe_trust_bundle() {
+  local dest=$1 td="agents.global.proj-${PROJECT_NUMBER}.system.id.goog" pod=""
+  pod="$(runner_pod 2>/dev/null || true)"
+  if [ -n "$pod" ]; then
+    kubectl exec "$pod" -n "$K8S_NAMESPACE" -c cost-lab -- \
+      cat "$SPIFFE_DIR/${td}.spiffe-trust-bundle.pem" > "$dest" 2>/dev/null && [ -s "$dest" ] && return 0
+  fi
+  rm -f "$dest"
+  return 1
+}
+
+# swp_gateway_check <json_or_yaml_file>: 0 if SWP gateway has ports [443,80], cert, serverTlsPolicy, policy, subnet
+swp_gateway_check() {
+  local num
+  num="$(project_number)"
+  "$LAB_PYTHON" "$INFRA_DIR/swp_check.py" swp-gateway "$1" --project "$PROJECT_ID" \
+    --region "$REGION" --swp "$SWP_NAME" --cert "$SWP_CERT_NAME" \
+    --server-tls-policy "$SERVER_TLS_POLICY_NAME" --policy "$SWP_POLICY_NAME" \
+    --subnetwork "$SUBNET" ${num:+--project-number "$num"}
+}
+
+# authz_policy_import / describe / delete: use `gcloud beta network-security authz-policies`
+# because `networkRules` (L4 SNI matching on AgentGateway) is in the v1beta1 schema.
+authz_policy_exists() {
+  exists beta network-security authz-policies describe "$AUTHZ_POLICY_NAME" --location="$REGION"
+}
+authz_policy_describe() {
+  gcloud beta network-security authz-policies describe "$AUTHZ_POLICY_NAME" \
+    --location="$REGION" --project="$PROJECT_ID" --format=json
+}
+authz_policy_import() {
+  gcloud beta network-security authz-policies import "$AUTHZ_POLICY_NAME" \
+    --source="$1" --location="$REGION" --project="$PROJECT_ID"
 }
 

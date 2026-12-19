@@ -81,14 +81,16 @@ def test_verify_exclusion_loop_output(tmp_path):
     assert "FAILS=1" in bad.stdout
 
 
-def test_runner_pod_template_bypasses_metadata_server(tmp_path):
+def test_dead_istio_sidecar_annotation_absent_from_ambient_workloads(tmp_path):
     env = {**os.environ, "PROJECT_ID": "demo", "PROJECT_NUMBER": "1",
            "COST_LAB_STATE_DIR": str(tmp_path / "s"), "COST_LAB_BUILD_DIR": str(tmp_path / "b")}
-    out = tmp_path / "runner.yaml"
-    r = subprocess.run(["bash", "-c", "source ./lib.sh; runner_vars; IMAGE=img; "
-                        f"render manifests/runner_deployment.yaml {out}"],
-                       cwd=INFRA, env=env, capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    d = yaml.safe_load(out.read_text())
-    ann = d["spec"]["template"]["metadata"]["annotations"]
-    assert ann["traffic.sidecar.istio.io/excludeOutboundIPRanges"] == META
+    for tmpl in ("manifests/runner_deployment.yaml", "manifests/metadata_smoke_deployment.yaml",
+                 "manifests/plain_client_deployment.yaml"):
+        out = tmp_path / Path(tmpl).name
+        r = subprocess.run(["bash", "-c", "source ./lib.sh; runner_vars; IMAGE=img; "
+                            f"render {tmpl} {out}"],
+                           cwd=INFRA, env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        d = yaml.safe_load(out.read_text())
+        ann = (d["spec"]["template"].get("metadata") or {}).get("annotations") or {}
+        assert "traffic.sidecar.istio.io/excludeOutboundIPRanges" not in ann

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Verify the 02-cost Agent Gateway infrastructure. Read-only; never creates or deletes.
-# Exits non-zero if any check fails.
+# Verify the 02-cost Agent Gateway infrastructure. Read-only; never creates or deletes
+# (unless optional VERIFY_METADATA_SMOKE=yes or VERIFY_SWP_CONNECTIVITY=yes temporary Deployment
+# smoke checks are explicitly requested). Exits non-zero if any check fails.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -24,6 +25,7 @@ log "Preflight"
 require_tools gcloud kubectl
 require_config
 validate_enforcement_mode
+validate_runtime_bound_token_mode
 [ "$ENFORCEMENT_MODE" = lab ] && lab_mode_banner
 print_config
 
@@ -78,6 +80,61 @@ else
   fail "cluster $CLUSTER_NAME not found or not RUNNING in $REGION"
 fi
 
+log "Workload Identity shared CA & SWP mTLS prerequisites"
+mkdir -p "$BUILD_DIR"
+resolve_project_number
+pass "project number resolved: $PROJECT_NUMBER (Agent Identity domain agents.global.proj-$PROJECT_NUMBER.system.id.goog)"
+wi_ca_file="$BUILD_DIR/verify-wi-ca.yaml"
+if gcloud iam workload-identity-pools describe "${PROJECT_ID}.svc.id.goog" --location=global \
+    --project="$PROJECT_ID" --format='yaml(inlineCertificateIssuanceConfig)' > "$wi_ca_file" 2>/dev/null; then
+  if probs="$("$LAB_PYTHON" "$INFRA_DIR/swp_check.py" shared-ca "$wi_ca_file")"; then
+    pass "Workload Identity pool ${PROJECT_ID}.svc.id.goog has inlineCertificateIssuanceConfig.useDefaultSharedCa=true"
+  else
+    while IFS= read -r l; do [ -n "$l" ] && fail "Workload Identity shared CA: $l"; done <<< "$probs"
+  fi
+else
+  fail "Workload Identity pool ${PROJECT_ID}.svc.id.goog could not be described"
+fi
+
+check "Private CA pool $SWP_CA_POOL ($REGION)" \
+  privateca pools describe "$SWP_CA_POOL" --location="$REGION"
+check "Private CA root $SWP_ROOT_CA ($SWP_CA_POOL)" \
+  privateca roots describe "$SWP_ROOT_CA" --pool="$SWP_CA_POOL" --location="$REGION"
+check "Certificate Manager SWP certificate $SWP_CERT_NAME ($REGION)" \
+  certificate-manager certificates describe "$SWP_CERT_NAME" --location="$REGION"
+
+tc_file="$BUILD_DIR/verify-trust-config.json"
+if gcloud certificate-manager trust-configs describe "$TRUST_CONFIG_NAME" --location="$REGION" \
+    --project="$PROJECT_ID" --format=json > "$tc_file" 2>/dev/null; then
+  pass "Certificate Manager TrustConfig $TRUST_CONFIG_NAME exists in $REGION"
+  if probs="$("$LAB_PYTHON" "$INFRA_DIR/swp_check.py" trust-config "$tc_file" --project "$PROJECT_ID" \
+      --region "$REGION" --name "$TRUST_CONFIG_NAME" --project-number "$PROJECT_NUMBER")"; then
+    pass "TrustConfig $TRUST_CONFIG_NAME contains valid PEM trust anchor(s)"
+  else
+    while IFS= read -r l; do [ -n "$l" ] && fail "TrustConfig: $l"; done <<< "$probs"
+  fi
+else
+  fail "Certificate Manager TrustConfig $TRUST_CONFIG_NAME not found in $REGION"
+fi
+
+stp_file="$BUILD_DIR/verify-server-tls.json"
+if gcloud network-security server-tls-policies describe "$SERVER_TLS_POLICY_NAME" \
+    --location="$REGION" --project="$PROJECT_ID" --format=json > "$stp_file" 2>/dev/null; then
+  pass "ServerTlsPolicy $SERVER_TLS_POLICY_NAME exists in $REGION"
+  if probs="$("$LAB_PYTHON" "$INFRA_DIR/swp_check.py" server-tls-policy "$stp_file" \
+      --project "$PROJECT_ID" --region "$REGION" --name "$SERVER_TLS_POLICY_NAME" \
+      --trust-config "$TRUST_CONFIG_NAME" --project-number "$PROJECT_NUMBER")"; then
+    pass "ServerTlsPolicy $SERVER_TLS_POLICY_NAME: allowOpen=false, ALLOW_INVALID_OR_MISSING_CLIENT_CERT, trustConfigs/$TRUST_CONFIG_NAME"
+  else
+    while IFS= read -r l; do [ -n "$l" ] && fail "ServerTlsPolicy: $l"; done <<< "$probs"
+  fi
+else
+  fail "ServerTlsPolicy $SERVER_TLS_POLICY_NAME not found in $REGION"
+fi
+
+check "TlsInspectionPolicy $TLS_INSPECTION_POLICY_NAME ($REGION)" \
+  network-security tls-inspection-policies describe "$TLS_INSPECTION_POLICY_NAME" --location="$REGION"
+
 log "Ambient egress wiring"
 if [ "${K8S_OK:-no}" != yes ]; then
   fail "skipped: cluster not reachable"
@@ -109,7 +166,7 @@ else
     excl="$(kubectl get gcpegresspolicy "$EGRESS_POLICY_NAME" -n "$K8S_NAMESPACE" \
       -o 'jsonpath={.spec.to.excludeCIDRRanges[*]}' 2>/dev/null || true)"
     svc="$(cluster_field servicesIpv4Cidr)"; pods="$(cluster_field clusterIpv4Cidr)"
-    # metadata server first: Workload Identity (ADC) breaks if it is redirected to the SWP
+    # Lab explicit metadata exclusion (169.254.169.254/32) + cluster/VPC internal ranges
     for c in $GKE_METADATA_CIDR $svc $pods $SUBNET_RANGE $PROXY_SUBNET_RANGE; do
       case " $excl " in *" $c "*) pass "excluded from proxy: $c";;
         *) fail "internal CIDR $c not in excludeCIDRRanges";; esac
@@ -124,17 +181,18 @@ else
   else fail "ambient CRDs not served: GKE ambient networking not enabled"; fi
 fi
 
-log "Runner Deployment (rendering, Agent Identity, Agent Registry label)"
+log "Runner Deployment (rendering, Agent Identity, Agent Registry label, no dead Istio annotation)"
 runner_vars
-resolve_project_number
-pass "project number resolved: $PROJECT_NUMBER (Agent Identity domain agents.global.proj-$PROJECT_NUMBER.system.id.goog)"
 IMAGE="${IMAGE:-example.invalid/cost-lab:verify}"
-mkdir -p "$BUILD_DIR"
 dep="$BUILD_DIR/runner-verify.yaml"
+smoke_dep="$BUILD_DIR/smoke-verify.yaml"
+plain_dep="$BUILD_DIR/plain-verify.yaml"
 render "$MANIFEST_DIR/runner_deployment.yaml" "$dep"
+render "$MANIFEST_DIR/metadata_smoke_deployment.yaml" "$smoke_dep"
+render "$MANIFEST_DIR/plain_client_deployment.yaml" "$plain_dep"
 probs="$(check_runner_deployment "$dep")"
 if [ -z "$probs" ]; then
-  pass "runner Deployment $RUNNER_NAME renders correctly: namespace $K8S_NAMESPACE, serviceAccount $K8S_SA, replicas 1, idle (sleep infinity), regional_endpoint, no API key"
+  pass "runner Deployment $RUNNER_NAME renders correctly: namespace $K8S_NAMESPACE, serviceAccount $K8S_SA, replicas 1, idle (sleep infinity), regional_endpoint, GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=$ENABLE_RUNTIME_BOUND_TOKEN, no API key"
   pass "Agent Registry label $AGENT_REGISTRY_LABEL=AGENT present"
 else
   while IFS= read -r l; do [ -n "$l" ] && fail "runner Deployment: $l"; done <<< "$probs"
@@ -145,11 +203,23 @@ if [ -z "$probs" ]; then
 else
   while IFS= read -r l; do [ -n "$l" ] && fail "runner Agent Identity: $l"; done <<< "$probs"
 fi
+if grep -qF "$ISTIO_SIDECAR_EXCL_ANN" "$dep" "$smoke_dep" "$plain_dep"; then
+  fail "dead Istio sidecar annotation $ISTIO_SIDECAR_EXCL_ANN found in rendered ambient workload manifest(s)"
+else
+  pass "no dead Istio sidecar annotation ($ISTIO_SIDECAR_EXCL_ANN) in ambient workload manifests"
+fi
 if [ "${K8S_OK:-no}" = yes ]; then
   if kubectl apply --dry-run=server -f "$dep" >/dev/null 2>&1; then
     pass "server-side dry-run: runner Deployment is admissible in ambient namespace $K8S_NAMESPACE"
   else fail "server-side dry-run of the runner Deployment failed in $K8S_NAMESPACE"; fi
   if kubectl get deployment "$RUNNER_NAME" -n "$K8S_NAMESPACE" >/dev/null 2>&1; then
+    live_istio="$(kubectl get deployment "$RUNNER_NAME" -n "$K8S_NAMESPACE" \
+      -o "jsonpath={.spec.template.metadata.annotations.traffic\.sidecar\.istio\.io/excludeOutboundIPRanges}" 2>/dev/null || true)"
+    if [ -n "$live_istio" ]; then
+      fail "live Deployment $RUNNER_NAME still carries dead Istio annotation $ISTIO_SIDECAR_EXCL_ANN (re-run run_governed.sh to update)"
+    else
+      pass "live Deployment $RUNNER_NAME has no dead Istio annotation"
+    fi
     avail="$(kubectl get deployment "$RUNNER_NAME" -n "$K8S_NAMESPACE" -o 'jsonpath={.status.availableReplicas}' 2>/dev/null || true)"
     if [ "${avail:-0}" -ge 1 ] 2>/dev/null; then pass "runner Deployment $RUNNER_NAME is Ready ($avail available)"
     else fail "runner Deployment $RUNNER_NAME exists but is not Ready (kubectl describe deploy $RUNNER_NAME -n $K8S_NAMESPACE)"; fi
@@ -157,10 +227,15 @@ if [ "${K8S_OK:-no}" = yes ]; then
     warn "runner Deployment not created yet (run_governed.sh applies it and waits for Ready)"
   fi
 fi
-rm -f "$dep"
-if gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null | grep -qF "$(wi_principal)"; then
+rm -f "$dep" "$smoke_dep" "$plain_dep"
+iam_policy_json="$(gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null || true)"
+if printf '%s' "$iam_policy_json" | grep -qF "$(wi_principal)"; then
   pass "Workload Identity principal has an IAM binding (roles/aiplatform.user expected)"
 else fail "no IAM binding for $(wi_principal)"; fi
+if printf '%s' "$iam_policy_json" | grep -qF "$(agent_identity_principal)"; then
+  pass "Agent Identity principal has an IAM binding ($(agent_identity_principal))"
+else fail "no IAM binding for Agent Identity principal $(agent_identity_principal)"; fi
+
 if [ "${VERIFY_METADATA_SMOKE:-no}" = yes ] && [ "${K8S_OK:-no}" = yes ]; then
   if "$INFRA_DIR/check_metadata_auth.sh" >/dev/null; then
     pass "Agent Identity check: Ready, $SPIFFE_VOLUME, annotations, credential + trust bundles, SPIFFE SAN (metadata token is diagnostic only)"
@@ -174,12 +249,14 @@ else warn "no image recorded yet; run build_and_push.sh"; fi
 log "Secure Web Proxy"
 mkdir -p "$BUILD_DIR"
 pol_file="$BUILD_DIR/verify-swp-policy.yaml"; rule_file="$BUILD_DIR/verify-swp-rule.yaml"
-rm -f "$pol_file" "$rule_file"
+swp_file="$BUILD_DIR/verify-swp-gateway.json"
+rm -f "$pol_file" "$rule_file" "$swp_file"
 if swp_policy_export "$pol_file"; then
   pass "SWP policy $SWP_POLICY_NAME exists (export)"
   if probs="$("$LAB_PYTHON" "$INFRA_DIR/swp_check.py" policy "$pol_file" --project "$PROJECT_ID" \
-      --region "$REGION" --name "$SWP_POLICY_NAME")"; then
-    pass "SWP policy name/location = projects/$PROJECT_ID/locations/$REGION/gatewaySecurityPolicies/$SWP_POLICY_NAME"
+      --region "$REGION" --name "$SWP_POLICY_NAME" \
+      --tls-inspection-policy "$TLS_INSPECTION_POLICY_NAME" --project-number "$PROJECT_NUMBER")"; then
+    pass "SWP policy name/location/tlsInspectionPolicy = $SWP_POLICY_NAME -> $TLS_INSPECTION_POLICY_NAME"
   else
     while IFS= read -r l; do [ -n "$l" ] && fail "SWP policy: $l"; done <<< "$probs"
   fi
@@ -190,10 +267,11 @@ else
   fail "SWP policy $SWP_POLICY_NAME not found in $REGION"
 fi
 if swp_rule_export allow-gemini "$rule_file"; then
-  pass "SWP rule allow-gemini exists (export)"
+  pass "SWP infra-only rule allow-gemini exists (export)"
   if probs="$("$LAB_PYTHON" "$INFRA_DIR/swp_check.py" rule "$rule_file" --project "$PROJECT_ID" \
-      --region "$REGION" --policy "$SWP_POLICY_NAME" --name allow-gemini)"; then
-    pass "SWP rule allow-gemini: ALLOW, enabled, host() == '${REGION}-aiplatform.googleapis.com'"
+      --region "$REGION" --policy "$SWP_POLICY_NAME" --name allow-gemini \
+      --host "$(vertex_endpoint_host)")"; then
+    pass "SWP infra-only rule allow-gemini: ALLOW, enabled, host() == '$(vertex_endpoint_host)' (Agent Gateway traffic is governed by AuthzPolicy below)"
   else
     while IFS= read -r l; do [ -n "$l" ] && fail "SWP rule allow-gemini: $l"; done <<< "$probs"
   fi
@@ -201,13 +279,17 @@ else
   fail "SWP rule allow-gemini not found in policy $SWP_POLICY_NAME"
 fi
 if gcloud network-services gateways describe "$SWP_NAME" --location="$REGION" \
-    --project="$PROJECT_ID" --format='value(type)' 2>/dev/null | grep -qx SECURE_WEB_GATEWAY; then
-  pass "SWP $SWP_NAME (type SECURE_WEB_GATEWAY, $REGION)"
+    --project="$PROJECT_ID" --format=json > "$swp_file" 2>/dev/null; then
+  if probs="$(swp_gateway_check "$swp_file")"; then
+    pass "SWP $SWP_NAME: SECURE_WEB_GATEWAY, EXPLICIT_ROUTING_MODE, ports include 443 and 80, certificateUrls=$SWP_CERT_NAME, serverTlsPolicy=$SERVER_TLS_POLICY_NAME, subnetwork=$SUBNET"
+  else
+    while IFS= read -r l; do [ -n "$l" ] && fail "SWP $SWP_NAME: $l"; done <<< "$probs"
+  fi
 else
-  fail "SWP $SWP_NAME not found as SECURE_WEB_GATEWAY in $REGION"
+  fail "SWP $SWP_NAME not found in $REGION"
 fi
 
-log "Self-managed Agent Gateway"
+log "Self-managed Agent Gateway & AuthzPolicy"
 gw_json="$(gcloud beta network-services agent-gateways describe "$GATEWAY_NAME" \
   --location="$REGION" --project="$PROJECT_ID" --format=json 2>/dev/null || true)"
 if [ -z "$gw_json" ]; then
@@ -216,10 +298,33 @@ else
   pass "Agent Gateway $GATEWAY_NAME exists in $REGION"
   if printf '%s' "$gw_json" | grep -q '"selfManaged"'; then pass "gateway is selfManaged"
   else fail "gateway is not selfManaged (token policies require selfManaged)"; fi
-  mkdir -p "$BUILD_DIR"; printf '%s' "$gw_json" > "$BUILD_DIR/verify-agent-gateway.json"
+  printf '%s' "$gw_json" > "$BUILD_DIR/verify-agent-gateway.json"
   if probs="$(gateway_backed_by_swp "$BUILD_DIR/verify-agent-gateway.json")"; then
     pass "gateway references $SWP_NAME (${probs#OK })"
   else fail "gateway: $probs"; fi
+fi
+
+ap_file="$BUILD_DIR/verify-authz-policy.json"
+if authz_policy_describe > "$ap_file" 2>/dev/null; then
+  pass "Agent Gateway AuthzPolicy $AUTHZ_POLICY_NAME exists in $REGION"
+  if probs="$("$LAB_PYTHON" "$INFRA_DIR/swp_check.py" authz-policy "$ap_file" \
+      --project "$PROJECT_ID" --region "$REGION" --name "$AUTHZ_POLICY_NAME" \
+      --gateway "$GATEWAY_NAME" --sni "$(vertex_endpoint_host)" \
+      --project-number "$PROJECT_NUMBER")"; then
+    pass "AuthzPolicy $AUTHZ_POLICY_NAME targets agentGateways/$GATEWAY_NAME and ALLOWs SNI '$(vertex_endpoint_host)'"
+  else
+    while IFS= read -r l; do [ -n "$l" ] && fail "AuthzPolicy $AUTHZ_POLICY_NAME: $l"; done <<< "$probs"
+  fi
+else
+  fail "Agent Gateway AuthzPolicy $AUTHZ_POLICY_NAME not found in $REGION"
+fi
+
+if [ "${VERIFY_SWP_CONNECTIVITY:-no}" = yes ] && [ "${K8S_OK:-no}" = yes ]; then
+  if "$INFRA_DIR/check_swp_connectivity.sh" >/dev/null; then
+    pass "Ambient -> SWP live HTTPS connectivity check: plain-client reached $(vertex_endpoint_host) over TLS"
+  else fail "Ambient -> SWP live HTTPS connectivity check FAILED (run check_swp_connectivity.sh for details)"; fi
+else
+  warn "Ambient -> SWP live connectivity check not run (creates a temporary plain-client Deployment; VERIFY_SWP_CONNECTIVITY=yes or ./check_swp_connectivity.sh)"
 fi
 
 log "Token management policies (enforcement mode: $ENFORCEMENT_MODE)"

@@ -24,7 +24,6 @@ spec:
         iam.gke.io/spiffe-identity-type: "agent-identity"
         iam.gke.io/identity: "spiffe://agents.global.proj-${PROJECT_NUMBER}.system.id.goog/*"
         iam.gke.io/inject-podcertificates: "true"
-        traffic.sidecar.istio.io/excludeOutboundIPRanges: "169.254.169.254/32"
     spec:
       serviceAccountName: ${K8S_SA}
       securityContext:

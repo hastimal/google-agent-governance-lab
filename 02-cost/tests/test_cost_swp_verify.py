@@ -18,7 +18,9 @@ sys.modules["swp_check"] = sc
 spec.loader.exec_module(sc)
 
 P, R = "demo", "us-central1"
-POLICY_YAML = f"name: projects/{P}/locations/{R}/gatewaySecurityPolicies/cost-lab-swp-policy\n"
+POLICY_YAML = (f"name: projects/{P}/locations/{R}/gatewaySecurityPolicies/cost-lab-swp-policy\n"
+               f"tlsInspectionPolicy: projects/{P}/locations/{R}/tlsInspectionPolicies/"
+               "cost-lab-swp-tls-inspection\n")
 RULE_YAML = (f"name: projects/{P}/locations/{R}/gatewaySecurityPolicies/cost-lab-swp-policy"
              "/rules/allow-gemini\nbasicProfile: ALLOW\nenabled: true\npriority: 100\n"
              f"sessionMatcher: \"host() == '{R}-aiplatform.googleapis.com'\"\n")
@@ -179,7 +181,8 @@ def test_verify_swp_block_end_to_end(stub, policy, rule, expect_fails, needle):
         (stub / "policy.yaml").write_text(policy)
     if rule:
         (stub / "rule.yaml").write_text(rule)
-    r = _bash('FAILS=0; pass(){ echo "PASS $*"; }; fail(){ echo "FAIL $*"; FAILS=$((FAILS+1)); }; '
+    r = _bash('FAILS=0; PROJECT_NUMBER=160827117460; pass(){ echo "PASS $*"; }; '
+              'fail(){ echo "FAIL $*"; FAILS=$((FAILS+1)); }; '
               f'source {stub}/block.sh; echo FAILS=$FAILS', stub)
     assert f"FAILS={expect_fails}" in r.stdout, r.stdout + r.stderr
     assert needle in r.stdout

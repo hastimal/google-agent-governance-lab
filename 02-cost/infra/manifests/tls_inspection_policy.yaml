@@ -1,0 +1,5 @@
+# Network Security TLS Inspection Policy for the Secure Web Proxy (Agent Gateway infrastructure).
+# Transport/TLS settings attach to the underlying SWP GatewaySecurityPolicy; L4/L7 traffic
+# governance attaches to the agentGateway resource via AuthzPolicy. Rendered by setup_gateway.sh.
+name: projects/${PROJECT_ID}/locations/${REGION}/tlsInspectionPolicies/${TLS_INSPECTION_POLICY_NAME}
+caPool: projects/${PROJECT_ID}/locations/${REGION}/caPools/${SWP_CA_POOL}

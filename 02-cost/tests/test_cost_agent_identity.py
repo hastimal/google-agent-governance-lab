@@ -92,7 +92,9 @@ def test_check_runner_deployment_ok_and_failures(tmp_path):
 def test_check_annotations_detects_missing(tmp_path):
     f = _render(tmp_path, "manifests/runner_deployment.yaml")
     assert _bash(f"check_agent_identity_annotations {f} pod_template", tmp_path).stdout.strip() == ""
-    f.write_text(f.read_text().replace('iam.gke.io/inject-podcertificates: "true"\n', ""))
+    doc = yaml.safe_load(f.read_text())
+    del doc["spec"]["template"]["metadata"]["annotations"]["iam.gke.io/inject-podcertificates"]
+    f.write_text(yaml.safe_dump(doc))
     out = _bash(f"check_agent_identity_annotations {f} pod_template", tmp_path).stdout
     assert "inject-podcertificates" in out
 

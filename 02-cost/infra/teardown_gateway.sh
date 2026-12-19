@@ -9,6 +9,7 @@ source "$(dirname "$0")/lib.sh"
 [ "${CONFIRM_TEARDOWN:-}" = "yes" ] || die "refusing to tear down without CONFIRM_TEARDOWN=yes"
 require_tools gcloud kubectl
 require_config
+resolve_project_number
 print_config
 [ -s "$STATE_FILE" ] || die "no lab-created resources recorded in $STATE_FILE; nothing to do"
 
@@ -49,10 +50,12 @@ k8s_del() {
 }
 if gcloud container clusters get-credentials "$CLUSTER_NAME" --region="$REGION" \
     --project="$PROJECT_ID" >/dev/null 2>&1; then
-  # Runner + smoke Deployments are always created by this lab (run_governed.sh / check_metadata_auth.sh).
+  # Runner, smoke, and plain-client Deployments are always lab-managed temporary/runtime objects.
   kubectl delete deployment -n "$K8S_NAMESPACE" -l lab=cost-lab,app=cost-lab-runner \
     --ignore-not-found >/dev/null 2>&1 && ok "runner Deployment removed" || true
   kubectl delete deployment -n "$K8S_NAMESPACE" -l lab=cost-lab,app=cost-lab-metadata-smoke \
+    --ignore-not-found >/dev/null 2>&1 || true
+  kubectl delete deployment -n "$K8S_NAMESPACE" -l lab=cost-lab,app=cost-lab-plain-client \
     --ignore-not-found >/dev/null 2>&1 || true
   # Egress policy before backend (policy references backend), namespace last.
   k8s_del "k8s-gcpegresspolicy:$EGRESS_POLICY_NAME" gcpegresspolicy "$EGRESS_POLICY_NAME" namespaced
@@ -62,7 +65,15 @@ else
   warn "cluster $CLUSTER_NAME not reachable; skipping Kubernetes resources"
 fi
 
-log "Workload Identity binding, Artifact Registry"
+log "Workload Identity / Agent Identity IAM bindings, Artifact Registry"
+if was_created_by_lab "iam-binding-agent-identity:roles/aiplatform.user"; then
+  if gcloud projects remove-iam-policy-binding "$PROJECT_ID" --member="$(agent_identity_principal)" \
+      --role=roles/aiplatform.user --condition=None >/dev/null; then
+    ok "removed roles/aiplatform.user from $(agent_identity_principal)"
+    grep -vxF "iam-binding-agent-identity:roles/aiplatform.user" "$STATE_FILE" > "$STATE_FILE.tmp" || true
+    mv "$STATE_FILE.tmp" "$STATE_FILE"
+  else warn "failed to remove Agent Identity IAM binding"; FAILS=$((FAILS + 1)); fi
+fi
 if was_created_by_lab "iam-binding:roles/aiplatform.user"; then
   if gcloud projects remove-iam-policy-binding "$PROJECT_ID" --member="$(wi_principal)" \
       --role=roles/aiplatform.user --condition=None >/dev/null; then
@@ -74,7 +85,7 @@ fi
 del "ar-repo:$AR_REPO" artifacts repositories delete "$AR_REPO" --location="$REGION"
 rm -f "$IMAGE_FILE"
 
-log "Token policies, Agent Gateway, SWP"
+log "Token policies, AuthzPolicy, Agent Gateway, SWP, and SWP mTLS prerequisites"
 # Token policies: gcloud alpha first, REST v1alpha1 fallback (same as setup).
 del_policy() {  # del_policy <state-key> <kind> <name>
   was_created_by_lab "$1" || return 0
@@ -89,11 +100,29 @@ del_policy() {  # del_policy <state-key> <kind> <name>
 }
 del_policy "token-budget-policy:$BUDGET_POLICY_NAME" budget "$BUDGET_POLICY_NAME"
 del_policy "token-aggregation-policy:$AGG_POLICY_NAME" aggregation "$AGG_POLICY_NAME"
+del "authz-policy:$AUTHZ_POLICY_NAME" \
+  beta network-security authz-policies delete "$AUTHZ_POLICY_NAME" --location="$REGION"
 del "agent-gateway:$GATEWAY_NAME" \
   beta network-services agent-gateways delete "$GATEWAY_NAME" --location="$REGION"
 del "swp:$SWP_NAME" network-services gateways delete "$SWP_NAME" --location="$REGION"
 del "swp-policy:$SWP_POLICY_NAME" \
   network-security gateway-security-policies delete "$SWP_POLICY_NAME" --location="$REGION"
+del "tls-inspection-policy:$TLS_INSPECTION_POLICY_NAME" \
+  network-security tls-inspection-policies delete "$TLS_INSPECTION_POLICY_NAME" --location="$REGION"
+del "server-tls-policy:$SERVER_TLS_POLICY_NAME" \
+  network-security server-tls-policies delete "$SERVER_TLS_POLICY_NAME" --location="$REGION"
+del "trust-config:$TRUST_CONFIG_NAME" \
+  certificate-manager trust-configs delete "$TRUST_CONFIG_NAME" --location="$REGION"
+del "cm-cert:$SWP_CERT_NAME" \
+  certificate-manager certificates delete "$SWP_CERT_NAME" --location="$REGION"
+if was_created_by_lab "ca-root:$SWP_ROOT_CA"; then
+  # Private CA roots must be disabled before deletion.
+  gcloud privateca roots disable "$SWP_ROOT_CA" --pool="$SWP_CA_POOL" --location="$REGION" \
+    --ignore-dependent-resources --project="$PROJECT_ID" --quiet >/dev/null 2>&1 || true
+  del "ca-root:$SWP_ROOT_CA" privateca roots delete "$SWP_ROOT_CA" --pool="$SWP_CA_POOL" \
+    --location="$REGION" --ignore-active-certificates --skip-grace-period --ignore-dependent-resources
+fi
+del "ca-pool:$SWP_CA_POOL" privateca pools delete "$SWP_CA_POOL" --location="$REGION"
 
 log "GKE and network"
 del "cluster:$CLUSTER_NAME" container clusters delete "$CLUSTER_NAME" --region="$REGION"

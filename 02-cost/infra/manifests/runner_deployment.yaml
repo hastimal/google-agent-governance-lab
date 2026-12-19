@@ -34,11 +34,11 @@ spec:
       annotations:
         # Agent Identity (required for governed Agent Gateway egress). The workload calls
         # Google Cloud APIs directly with metadata-server tokens, so pod certificates are injected.
+        # Note: Istio sidecar annotations (traffic.sidecar.istio.io/*) are NOT used by GKE Ambient
+        # and are intentionally omitted.
         iam.gke.io/spiffe-identity-type: "agent-identity"
         iam.gke.io/identity: "spiffe://agents.global.proj-${PROJECT_NUMBER}.system.id.goog/*"
         iam.gke.io/inject-podcertificates: "true"
-        # Kept from earlier debugging; did NOT fix the metadata reset on its own.
-        traffic.sidecar.istio.io/excludeOutboundIPRanges: "169.254.169.254/32"
     spec:
       serviceAccountName: ${K8S_SA}
       securityContext:
@@ -71,6 +71,10 @@ spec:
               value: "${ENFORCEMENT_MODE}"
             - name: COST_LAB_NATIVE_TOKEN_POLICY_AVAILABLE
               value: "${NATIVE_TOKEN_POLICY_AVAILABLE}"
+            # Explicit runtime-bound-token choice (Path B default: false -> regional endpoint
+            # ${REGION}-aiplatform.googleapis.com; Path A: true -> ${REGION}-aiplatform.mtls.googleapis.com).
+            - name: GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN
+              value: "${ENABLE_RUNTIME_BOUND_TOKEN}"
           resources:
             requests: {cpu: "250m", memory: "512Mi"}
             limits: {cpu: "500m", memory: "512Mi"}

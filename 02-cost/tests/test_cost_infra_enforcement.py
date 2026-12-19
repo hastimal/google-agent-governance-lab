@@ -139,7 +139,8 @@ def test_exec_command_passes_mode_explicitly(tmp_path):
     (tmp_path / "access").write_text("UNAVAILABLE_METHOD\n")
     r = _bash("runner_vars; runner_exec_cmd runaway", tmp_path, COST_LAB_ENFORCEMENT_MODE="lab")
     assert r.stdout.split() == ["env", "COST_LAB_ENFORCEMENT_MODE=lab",
-                                "COST_LAB_NATIVE_TOKEN_POLICY_AVAILABLE=false", "python", "-m",
+                                "COST_LAB_NATIVE_TOKEN_POLICY_AVAILABLE=false",
+                                "GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=false", "python", "-m",
                                 "cost_lab", "run", "--mode", "governed", "--scenario", "runaway",
                                 "--emit-json", "--out", "/tmp/results"]
 

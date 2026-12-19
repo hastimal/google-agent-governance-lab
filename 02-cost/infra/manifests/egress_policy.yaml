@@ -1,10 +1,9 @@
 # GCPEgressPolicy: send the namespace's outbound traffic through the GCPBackend (Secure Web
 # Proxy -> self-managed Agent Gateway). Internal destinations are excluded so in-cluster and
 # VPC traffic never goes through the proxy. setup_gateway.sh fills the exclude list with:
-#   169.254.169.254/32 (GKE metadata server, always), cluster Service CIDR, cluster Pod CIDR,
-#   SUBNET_RANGE, PROXY_SUBNET_RANGE (+ EXTRA_EXCLUDE_CIDRS), deduplicated.
-# Workload Identity Federation for GKE on Dataplane V2 requires the metadata server to
-# bypass governed external egress; otherwise ADC token requests are reset.
+#   169.254.169.254/32 (our explicit lab internal exclusion for GKE metadata locality; not
+#   claimed as verbatim from Google's minimal Agent Gateway sample), cluster Service CIDR,
+#   cluster Pod CIDR, SUBNET_RANGE, PROXY_SUBNET_RANGE (+ EXTRA_EXCLUDE_CIDRS), deduplicated.
 apiVersion: networking.gke.io/v1
 kind: GCPEgressPolicy
 metadata:

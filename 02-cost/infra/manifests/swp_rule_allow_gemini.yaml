@@ -1,8 +1,11 @@
-# SWP rule: allow agent egress ONLY to the regional Gemini / Vertex AI endpoint.
-# Everything else stays denied (SWP default-deny), matching Agent-to-Anywhere semantics.
+# SWP GatewaySecurityPolicyRule retained for underlying SWP infrastructure / standalone SWP
+# testing ONLY. According to Google's Agent Gateway GKE outbound documentation, when SWP acts
+# as an Agent Gateway, traffic governance rules are evaluated from AuthzPolicy attached to
+# projects/${PROJECT_ID}/locations/${REGION}/agentGateways/${GATEWAY_NAME}
+# (see agent_gateway_authz_policy.yaml), NOT from GatewaySecurityPolicy rules on SWP.
 name: projects/${PROJECT_ID}/locations/${REGION}/gatewaySecurityPolicies/${SWP_POLICY_NAME}/rules/allow-gemini
-description: "Allow agent traffic to the regional aiplatform endpoint"
+description: "SWP infrastructure-only rule (NOT Agent Gateway governance; see agent_gateway_authz_policy.yaml)"
 enabled: true
 priority: 100
 basicProfile: ALLOW
-sessionMatcher: "host() == '${REGION}-aiplatform.googleapis.com'"
+sessionMatcher: "host() == '${VERTEX_ENDPOINT_HOST}'"

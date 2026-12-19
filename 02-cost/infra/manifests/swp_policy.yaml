@@ -1,3 +1,6 @@
-# Secure Web Proxy security policy. Rendered by setup_gateway.sh (envsubst).
+# Secure Web Proxy security policy (transport/TLS inspection layer).
+# Note: when SWP backs an Agent Gateway, traffic governance uses AuthzPolicy on the agentGateway
+# resource (agent_gateway_authz_policy.yaml), while tlsInspectionPolicy stays on SWP here.
 name: projects/${PROJECT_ID}/locations/${REGION}/gatewaySecurityPolicies/${SWP_POLICY_NAME}
-description: "02-cost lab: SWP policy backing the self-managed Agent Gateway"
+description: "02-cost lab: SWP transport/TLS policy backing the self-managed Agent Gateway"
+tlsInspectionPolicy: projects/${PROJECT_ID}/locations/${REGION}/tlsInspectionPolicies/${TLS_INSPECTION_POLICY_NAME}

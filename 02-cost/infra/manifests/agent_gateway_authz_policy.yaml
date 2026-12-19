@@ -1,0 +1,22 @@
+# Authoritative L4 AuthzPolicy attached directly to the self-managed Agent Gateway resource.
+# Google's Agent Gateway GKE outbound guide specifies that traffic governance policies attach
+# to agentGateways/${GATEWAY_NAME} (not to the underlying SWP GatewaySecurityPolicy).
+# Matching SNI in networkRules permits outbound TLS to the regional Vertex AI endpoint without
+# MITM TLS interception breaking Google API certificate verification.
+#
+# Runtime-bound token note:
+#   Path B (default, GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=false): SNI is ${REGION}-aiplatform.googleapis.com
+#   Path A (GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=true):          SNI is ${REGION}-aiplatform.mtls.googleapis.com
+# ${VERTEX_ENDPOINT_HOST} is set from COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN in lib.sh so the
+# runner Deployment env and this AuthzPolicy always match.
+name: projects/${PROJECT_ID}/locations/${REGION}/authzPolicies/${AUTHZ_POLICY_NAME}
+target:
+  resources:
+    - "projects/${PROJECT_ID}/locations/${REGION}/agentGateways/${GATEWAY_NAME}"
+action: ALLOW
+policyProfile: REQUEST_AUTHZ
+networkRules:
+  - to:
+      operations:
+        - snis:
+            - exact: "${VERTEX_ENDPOINT_HOST}"

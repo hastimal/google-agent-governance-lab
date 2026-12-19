@@ -7,30 +7,28 @@ the cost experiment needs:
 flowchart LR
     A["GKE agent pod<br/>namespace cost-lab (ambient)"] --> E["GCPEgressPolicy<br/>(internal CIDRs excluded)"]
     E --> B["GCPBackend<br/>serviceUris = SWP"]
-    B --> S["Secure Web Proxy<br/>allow: REGION-aiplatform only"]
-    S --> G["Self-managed Agent Gateway"]
+    B -->|"mTLS CONNECT tunnel"| S["Secure Web Proxy<br/>ports [443, 80] + ServerTlsPolicy"]
+    S --> G["Self-managed Agent Gateway<br/>AuthzPolicy (L4 SNI allow)"]
     G --> P["TokenAggregationPolicy<br/>TokenBudgetPolicy (HOURLY pools)"]
-    P -->|"within budget"| M["Gemini<br/>REGION-aiplatform.googleapis.com"]
+    P -->|"within budget"| M["Gemini<br/>REGION-aiplatform(.mtls).googleapis.com"]
     P -. "pool exhausted: HTTP 429" .-> A
 ```
 
 > [!WARNING]
-> - **Billable resources.** These scripts create a small GKE Standard cluster (1 × e2-standard-2) and a Secure Web Proxy.
->   Tear them down when you're done.
-> - **Known Platform Blocker.** Infrastructure setup, Agent Identity injection, SPIFFE credential
->   material, and Ambient egress configuration all **PASS** on a real GKE `1.37.3-gke.1094000`
->   Rapid cluster, while governed Gemini execution is **BLOCKED** by a reproducible GKE Ambient
->   metadata-server connection reset (`169.254.169.254` returns `Connection reset by peer` /
->   `HTTP 000` only for Ambient-enrolled workloads). Native Google token-management policies also
->   remain unavailable (`NOT_FOUND: Method not found`) in this project. See
->   [Known Platform Blocker](#known-platform-blocker) below.
+> - **Billable resources.** These scripts create a small GKE Standard cluster (1 × e2-standard-2),
+>   a Secure Web Proxy, and a DevOps-tier Private CA pool. Tear them down when you're done.
+> - **Preview APIs.** Agent Gateway (`gcloud beta`) and Token Management (`gcloud alpha`) are in
+>   Preview. In projects where `TokenAggregationPolicy` / `TokenBudgetPolicy` return
+>   `NOT_FOUND: Method not found`, use `COST_LAB_ENFORCEMENT_MODE=lab` explicitly (see
+>   [Enforcement modes](#enforcement-modes-cost_lab_enforcement_modenativelab)).
 
 | Script | What it does |
 |---|---|
-| `setup_gateway.sh` | Creates everything in dependency order. Idempotent: resources that already exist are skipped. |
-| `verify_gateway.sh` | Read-only checks; exits non-zero if anything is missing or misconfigured. |
+| `setup_gateway.sh` | Creates everything in dependency order, including Workload Identity shared CA, SWP frontend mTLS prerequisites, SWP (`ports: [443, 80]`), Agent Gateway, and Agent Gateway `AuthzPolicy`. Idempotent; updates or replaces an older SWP missing mTLS/port 80. |
+| `verify_gateway.sh` | Read-only checks across APIs, shared CA, Private CA, SWP cert, `TrustConfig`, `ServerTlsPolicy`, SWP `ports: [443, 80]`/mTLS, Agent Gateway `AuthzPolicy`, Ambient CRDs, and absence of dead Istio annotations. |
+| `check_swp_connectivity.sh` | Optional live smoke check: deploys `plain-client` in the Ambient namespace and probes external HTTPS (`https://<VERTEX_ENDPOINT_HOST>/`) through SWP. Never prints credentials. |
 | `build_and_push.sh` | Builds the `cost_lab` image (Cloud Build by default, or `BUILDER=docker`) and pushes it to Artifact Registry. |
-| `run_governed.sh <scenario\|all>` | Applies the `cost-lab-runner` Deployment, waits until it's Ready, runs the benchmark **inside its Pod** with `kubectl exec` (scenario and mode passed explicitly), collects results and prints status and verdict. `all` runs the four scenarios in order. No Job is created. |
+| `run_governed.sh <scenario\|all>` | Applies the `cost-lab-runner` Deployment, waits until it's Ready, runs the benchmark **inside its Pod** with `kubectl exec` (scenario, enforcement mode, and `GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN` passed explicitly), collects results and prints status and verdict. |
 | `check_token_policy_access.sh` | Read-only probe of the Preview Token Management API (gcloud, then REST). Prints `AVAILABLE` / `UNAVAILABLE_METHOD` / `PERMISSION_DENIED` / `ERROR` (exit 0/3/4/5). Never switches the mode. |
 | `check_metadata_auth.sh` | Agent Identity runtime check on a temporary Deployment: Ready, `gke-workload-spiffe-credentials`, live annotations, `x509.credential-bundle.private-key.pem` + `<TRUST_DOMAIN>.spiffe-trust-bundle.pem`, SPIFFE SAN. The metadata token request is diagnostic only. Prints PASS/FAIL and never shows secrets; always cleaned up. |
 | `collect_results.sh <scenario> [log]` | Extracts the JSON report from the captured `kubectl exec` output (default `.state/runner-<scenario>.log`) into `02-cost/results/<ts>_gke-<scenario>/`. |
@@ -53,8 +51,12 @@ flowchart LR
 | `SUBNET` / `SUBNET_RANGE` | `cost-lab-subnet` / `10.10.0.0/20` | GKE + SWP subnet |
 | `PROXY_SUBNET` / `PROXY_SUBNET_RANGE` | `cost-lab-proxy-only` / `10.10.16.0/23` | `REGIONAL_MANAGED_PROXY` subnet required by SWP |
 | `CLUSTER_NAME` | `cost-lab-cluster` | GKE Standard (lab-safe shape below) |
-| `SWP_NAME` / `SWP_POLICY_NAME` / `SWP_ADDRESS` | `cost-lab-swp` / `cost-lab-swp-policy` / `10.10.0.100` | Secure Web Proxy |
-| `GATEWAY_NAME` | `cost-governance-gateway` | **self-managed** Agent Gateway |
+| `SWP_NAME` / `SWP_POLICY_NAME` / `SWP_ADDRESS` | `cost-lab-swp` / `cost-lab-swp-policy` / `10.10.0.100` | Secure Web Proxy (`ports: [443, 80]`, `EXPLICIT_ROUTING_MODE`, standard `SUBNET`) |
+| `SWP_CA_POOL` / `SWP_ROOT_CA` | `cost-lab-swp-ca-pool` / `cost-lab-swp-root-ca` | Private CA (DevOps tier) + Root CA for SWP TLS inspection & TrustConfig |
+| `SWP_CERT_NAME` / `TRUST_CONFIG_NAME` | `cost-lab-swp-cert` / `cost-lab-swp-trust` | Certificate Manager server cert & `TrustConfig` for SWP frontend mTLS |
+| `SERVER_TLS_POLICY_NAME` / `TLS_INSPECTION_POLICY_NAME` | `cost-lab-swp-server-tls` / `cost-lab-swp-tls-inspection` | Network Security `ServerTlsPolicy` & `TlsInspectionPolicy` attached to SWP |
+| `GATEWAY_NAME` / `AUTHZ_POLICY_NAME` | `cost-governance-gateway` / `cost-lab-allow-vertex` | **self-managed** Agent Gateway + L4 `AuthzPolicy` attached to `agentGateways/${GATEWAY_NAME}` |
+| `COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN` | `false` | `false` (Path B default: `<REGION>-aiplatform.googleapis.com`) or `true` (Path A: `<REGION>-aiplatform.mtls.googleapis.com`) |
 | `AGG_POLICY_NAME` / `BUDGET_POLICY_NAME` | `cost-lab-aggregation` / `cost-lab-budget` | token policies |
 | `K8S_NAMESPACE` / `K8S_SA` | `cost-lab` / `cost-lab-agent` | agent workload namespace (ambient) / identity |
 | `SWP_BACKEND_NAME` | `cost-lab-swp-backend` | `GCPBackend` pointing at the SWP |
@@ -150,56 +152,61 @@ ASSUME_YES=yes RECREATE_CLUSTER=yes REPLACE_WRONG_GATEWAY=yes ./setup_gateway.sh
 When you're done: `CONFIRM_TEARDOWN=yes ./teardown_gateway.sh`
 
 ## What `setup_gateway.sh` creates, in order
-1. **APIs:** compute, container, networkservices, networksecurity, certificatemanager,
-   aiplatform, agentregistry, logging, monitoring.
-2. **VPC** `NETWORK`, subnet `SUBNET`, and proxy-only subnet `PROXY_SUBNET`.
-3. **GKE cluster** `CLUSTER_NAME`.
-   - **If it doesn't exist**, setup creates a deliberately small Standard cluster:
-     - `us-central1`, with nodes in `us-central1-a` only (`--node-locations`)
-     - Rapid channel
-     - 1 × `e2-standard-2`, `pd-standard` 50 GB disk
-     - Dataplane V2, **ambient networking** (`--enable-ambient-networking`), Gateway API
-       (standard), Fleet, and Workload Identity (`PROJECT_ID.svc.id.goog`)
-   - **If it exists**, setup validates:
-     - version ≥ `MIN_GKE_VERSION`
-     - Rapid channel
-     - Dataplane V2 (`ADVANCED_DATAPATH`)
-     - Workload Identity pool
-     - ambient networking, checked by whether the `GCPBackend` and `GCPEgressPolicy` CRDs are
-       served, because there is no reliable `describe` field for it
-   - **If it's incompatible**, setup fails, or recreates it with `RECREATE_CLUSTER=yes`.
-   - **After create or recreate**, all checks run again. If the Rapid default version is below
-     the minimum, set `CLUSTER_VERSION=...`.
-4. **SWP security policy** with a single allow rule for `host() == '<REGION>-aiplatform.googleapis.com'`.
-   All other egress stays denied.
-5. **Secure Web Proxy** `SWP_NAME` (`SECURE_WEB_GATEWAY`, explicit routing, port 443).
-6. **Self-managed Agent Gateway** `GATEWAY_NAME` with `selfManaged.resourceUris` pointing at
-   the SWP and `protocols: [MCP]` (see [About the `protocols` field](#about-the-protocols-field)). The script refuses to continue if a **googleManaged** gateway already uses that
-   name, because token policies need a self-managed gateway.
-7. *(native only; skipped in lab mode)* **TokenAggregationPolicy** from `../policies/token_aggregation_policy.yaml`. It must exist
-   before the budget policy.
-8. *(native only; skipped in lab mode)* **TokenBudgetPolicy** from `../policies/token_budget_policy.yaml`: four HOURLY pools,
-   `dryRun: false`.
-9. **Kubernetes** namespace (labels `lab=cost-lab` and
-   `networking.gke.io/dataplane-mode=ambient`) and service account.
-10. **Ambient CRD check:** setup stops unless the cluster serves `GCPBackend` and
-    `GCPEgressPolicy` (`networking.gke.io`). Then it creates **`GCPBackend`** `SWP_BACKEND_NAME` in the agent namespace, with
-    `serviceUris: //networkservices.googleapis.com/projects/PROJECT_ID/locations/REGION/gateways/SWP_NAME`.
-    The script stops if the SWP doesn't exist yet.
-11. **`GCPEgressPolicy`** `EGRESS_POLICY_NAME` with `proxyRef` set to that `GCPBackend`.
-    `excludeCIDRRanges` is filled in automatically with:
-    - **`169.254.169.254/32`, the GKE metadata server (always).** Workload Identity Federation
-      for GKE on Dataplane V2 requires it to bypass governed external egress. Without this
-      exclusion, ADC token requests from the pod are redirected to the SWP and fail with
-      `Connection reset by peer`.
-    - the cluster **Service CIDR** (`gcloud container clusters describe --format='value(servicesIpv4Cidr)'`)
-    - the cluster Pod CIDR
-    - `SUBNET_RANGE` and `PROXY_SUBNET_RANGE`
-    - any `EXTRA_EXCLUDE_CIDRS`
-
-    Each CIDR is validated and duplicates are removed.
-12. **Workload Identity:** grants `roles/aiplatform.user` to the principal for
-    `ns/cost-lab/sa/cost-lab-agent`, so the pod authenticates with ADC. No API keys are used.
+1. **APIs:** `compute`, `container`, `networkservices`, `networksecurity`, `certificatemanager`,
+   `privateca`, `gkehub`, `trafficdirector`, `telemetry`, `serviceextensions`, `iap`,
+   `modelarmor`, `aiplatform`, `agentregistry`, `logging`, `monitoring`, `artifactregistry`,
+   `cloudbuild`, `iam`.
+2. **VPC** `NETWORK`, standard workload subnet `SUBNET`, and proxy-only subnet `PROXY_SUBNET`.
+3. **GKE cluster** `CLUSTER_NAME` (Standard, `us-central1`, `us-central1-a`, Rapid channel,
+   1 × `e2-standard-2`, 50 GB `pd-standard`, Dataplane V2, `--enable-ambient-networking`,
+   `--gateway-api=standard`, `--enable-fleet`, `--workload-pool=PROJECT_ID.svc.id.goog`).
+4. **Workload Identity Pool shared CA:** checks
+   `gcloud iam workload-identity-pools describe ${PROJECT_ID}.svc.id.goog --location=global` for
+   `inlineCertificateIssuanceConfig.useDefaultSharedCa: true`; if missing or `false`, enables it
+   idempotently with `gcloud iam workload-identity-pools update ... --use-default-shared-ca`.
+5. **SWP frontend mTLS & TLS inspection prerequisites:**
+   - **Private CA pool** `SWP_CA_POOL` (`--tier=devops`) + **Root CA** `SWP_ROOT_CA`, and grants
+     `roles/privateca.certificateRequester` to `service-${PROJECT_NUMBER}@gcp-sa-networksecurity.iam.gserviceaccount.com`.
+   - **Certificate Manager certificate** `SWP_CERT_NAME` (ephemeral keypair generated under
+     git-ignored `infra/.build/` and deleted immediately after upload).
+   - **Certificate Manager `TrustConfig`** `TRUST_CONFIG_NAME` containing the exported CA anchor
+     (plus the cluster's `<TRUST_DOMAIN>.spiffe-trust-bundle.pem` when a runner Pod is already
+     present).
+   - **Network Security `ServerTlsPolicy`** `SERVER_TLS_POLICY_NAME` with `allowOpen: false`,
+     `mtlsPolicy.clientValidationMode: ALLOW_INVALID_OR_MISSING_CLIENT_CERT`, and
+     `clientValidationTrustConfig: projects/${PROJECT_NUMBER}/locations/${REGION}/trustConfigs/${TRUST_CONFIG_NAME}`.
+   - **Network Security `TlsInspectionPolicy`** `TLS_INSPECTION_POLICY_NAME` referencing
+     `caPools/${SWP_CA_POOL}`.
+6. **SWP `GatewaySecurityPolicy`** `SWP_POLICY_NAME` referencing `tlsInspectionPolicy`
+   (transport/TLS layer on SWP). The legacy `GatewaySecurityPolicyRule` `allow-gemini` is retained
+   only for standalone SWP diagnostics—**it is not the Agent Gateway governance policy**.
+7. **Secure Web Proxy** `SWP_NAME` (`SECURE_WEB_GATEWAY`, `EXPLICIT_ROUTING_MODE`,
+   `ports: [443, 80]`, `certificateUrls`, `serverTlsPolicy`, `gatewaySecurityPolicy`, standard
+   `SUBNET`). If an existing SWP lacks `certificateUrls`, `serverTlsPolicy`, or port `80`
+   (immutable on existing SWP gateways), `setup_gateway.sh` updates or replaces it rather than
+   skipping it.
+8. **Self-managed Agent Gateway** `GATEWAY_NAME` (`selfManaged.resourceUris` → `SWP_NAME`,
+   `protocols: [MCP]`).
+9. **Agent Gateway L4 `AuthzPolicy`** `AUTHZ_POLICY_NAME` (`agent_gateway_authz_policy.yaml`),
+   attached directly to
+   `projects/${PROJECT_ID}/locations/${REGION}/agentGateways/${GATEWAY_NAME}` (`action: ALLOW`,
+   `policyProfile: REQUEST_AUTHZ`, `networkRules` matching exact SNI `VERTEX_ENDPOINT_HOST`).
+10. *(native only; skipped in lab mode)* **`TokenAggregationPolicy`** from
+    `../policies/token_aggregation_policy.yaml`.
+11. *(native only; skipped in lab mode)* **`TokenBudgetPolicy`** from
+    `../policies/token_budget_policy.yaml`.
+12. **Kubernetes** namespace (`networking.gke.io/dataplane-mode=ambient`, `lab=cost-lab`) and
+    service account `cost-lab-agent`.
+13. **`GCPBackend`** `SWP_BACKEND_NAME` pointing to `SWP_NAME`.
+14. **`GCPEgressPolicy`** `EGRESS_POLICY_NAME` (`proxyRef` → `GCPBackend`) with
+    `excludeCIDRRanges` containing:
+    - `169.254.169.254/32` (**our explicit internal exclusion** kept for GKE metadata locality;
+      not claimed as verbatim from Google's minimal Agent Gateway sample)
+    - cluster Service CIDR, cluster Pod CIDR, `SUBNET_RANGE`, `PROXY_SUBNET_RANGE`, and any
+      `EXTRA_EXCLUDE_CIDRS` (deduplicated).
+15. **IAM bindings:** grants `roles/aiplatform.user` to both the Workload Identity principal
+    (`svc.id.goog`) and the Agent Identity SPIFFE principal
+    (`principal://agents.global.proj-${PROJECT_NUMBER}.system.id.goog/resources/container/projects/${PROJECT_NUMBER}/locations/${REGION}/clusters/${CLUSTER_NAME}/ns/${K8S_NAMESPACE}/sa/${K8S_SA}`). No API keys are used.
 
 Rendered manifests go to `infra/.build/`. Resources the script actually **created** are
 recorded in `infra/.state/created.txt`. Both directories are git-ignored.
@@ -213,7 +220,7 @@ recorded in `infra/.state/created.txt`. Both directories are git-ignored.
 **On failure:** the script stops at the failing step and prints the line number. Fix the cause
 and re-run; completed steps are skipped.
 
-## Agent Identity for the governed workload
+## Agent Identity and runtime-bound token modes
 Google's governed-egress documentation for Agent Gateway requires the workload to run with
 **Agent Identity**. The pod templates of the runner Deployment and the metadata smoke Deployment both carry:
 
@@ -225,18 +232,25 @@ iam.gke.io/inject-podcertificates: "true"
 
 - **Why Agent Identity:** Agent Gateway governs agent traffic by workload identity, so outbound
   governed workloads must carry a SPIFFE Agent Identity.
-- **Why `inject-podcertificates: "true"`:** the cost-lab workload calls Google Cloud APIs
-  (Gemini on `aiplatform.googleapis.com`) **directly**, using metadata-server tokens through
-  ADC. In that case Google's docs require pod certificates to be injected.
+- **No Istio sidecar annotations:** `traffic.sidecar.istio.io/excludeOutboundIPRanges` is a
+  legacy Istio sidecar `iptables` annotation and is **not** used by GKE Ambient. It has been
+  removed from all Ambient manifests, and `verify_gateway.sh` asserts it is absent.
+- **Two documented runtime-bound-token paths (`COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN`):**
+  - **Path B — Runtime-bound tokens disabled (default, `COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN=false`):**
+    explicitly sets `GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=false` in `runner_deployment.yaml` and
+    `run_governed.sh`. `google-auth` uses the normal regional Vertex AI endpoint
+    (`${REGION}-aiplatform.googleapis.com`), and `agent_gateway_authz_policy.yaml` allows SNI
+    `${REGION}-aiplatform.googleapis.com`. **Why Path B is the default:** it isolates and proves
+    the Ambient → SWP frontend mTLS → Agent Gateway `AuthzPolicy` network path first without
+    layering end-to-end client-cert mTLS to `*.mtls.googleapis.com` at the same time.
+  - **Path A — Runtime-bound tokens enabled (`COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN=true`):**
+    sets `GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=true`. With `inject-podcertificates: "true"` and
+    `google-auth >= 2.61.0`, ADC requests certificate-bound access tokens and connects to
+    `${REGION}-aiplatform.mtls.googleapis.com`; `setup_gateway.sh` and `verify_gateway.sh`
+    automatically render and assert that `*.mtls.googleapis.com` SNI in `AuthzPolicy`.
 - **Project number:** `<PROJECT_NUMBER>` is resolved at runtime with
   `gcloud projects describe` (or `PROJECT_NUMBER=`) and is never hard-coded. Setup, verify and
   `run_governed.sh` stop early if it can't be resolved.
-- **Current Ambient metadata blocker:** `169.254.169.254/32` is excluded in `GCPEgressPolicy`
-  (and `traffic.sidecar.istio.io/excludeOutboundIPRanges` is kept on the pod template), and
-  Agent Identity + SPIFFE credential injection passes validation, yet direct requests to
-  `169.254.169.254` from Ambient-enrolled Pods still fail with `Connection reset by peer`
-  (`HTTP 000`)—even when `GCPEgressPolicy` is temporarily deleted. See
-  [Known Platform Blocker](#known-platform-blocker).
 - **Verification:** `verify_gateway.sh` checks that all three annotations are rendered into the
   runner Deployment's pod template with the expected SPIFFE identity.
 - **Trust domain:** the project has no organization parent, so the trust domain is
@@ -432,54 +446,33 @@ Results: `02-cost/results/<UTC>_gke-<scenario>/` contains `summary.json`, `steps
 ## Manifests (`manifests/`)
 | File | Resource |
 |---|---|
-| `swp_policy.yaml` | `gatewaySecurityPolicies/${SWP_POLICY_NAME}` |
-| `swp_rule_allow_gemini.yaml` | SWP rule allowing only the regional aiplatform host |
-| `swp_gateway.yaml` | Secure Web Proxy `gateways/${SWP_NAME}` |
-| `agent_gateway.yaml` | Self-managed Agent Gateway (`protocols` follows the documented sample; check it for model traffic) |
+| `tls_inspection_policy.yaml` | `tlsInspectionPolicies/${TLS_INSPECTION_POLICY_NAME}` → `caPools/${SWP_CA_POOL}` |
+| `server_tls_policy.yaml` | `serverTlsPolicies/${SERVER_TLS_POLICY_NAME}` (`allowOpen: false`, `ALLOW_INVALID_OR_MISSING_CLIENT_CERT`, `TrustConfig`) |
+| `swp_policy.yaml` | `gatewaySecurityPolicies/${SWP_POLICY_NAME}` (SWP TLS inspection transport policy) |
+| `swp_rule_allow_gemini.yaml` | SWP infrastructure-only rule (retained for standalone SWP diagnostics; **not** Agent Gateway governance) |
+| `swp_gateway.yaml` | Secure Web Proxy `gateways/${SWP_NAME}` (`ports: [443, 80]`, `certificateUrls`, `serverTlsPolicy`, standard `SUBNET`) |
+| `agent_gateway.yaml` | Self-managed Agent Gateway (`protocols: [MCP]`, `selfManaged` → `SWP_NAME`) |
+| `agent_gateway_authz_policy.yaml` | Authoritative L4 `AuthzPolicy` attached to `agentGateways/${GATEWAY_NAME}` allowing `${VERTEX_ENDPOINT_HOST}` SNI |
 | `k8s_agent.yaml` | Namespace (ambient-enabled) and ServiceAccount |
 | `swp_backend.yaml` | `GCPBackend` → regional Secure Web Proxy |
-| `egress_policy.yaml` | `GCPEgressPolicy` → `GCPBackend`, with internal CIDRs excluded |
-| `runner_deployment.yaml` | `cost-lab-runner` Deployment: Agent Identity, `registry.gke.io/functional-type: AGENT`, idle `sleep infinity` |
-| `metadata_smoke_deployment.yaml` | Temporary smoke Deployment used by `check_metadata_auth.sh` |
+| `egress_policy.yaml` | `GCPEgressPolicy` → `GCPBackend`, with internal CIDRs (and explicit lab `169.254.169.254/32`) excluded |
+| `runner_deployment.yaml` | `cost-lab-runner` Deployment: Agent Identity, `registry.gke.io/functional-type: AGENT`, explicit `GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN`, no Istio annotations |
+| `metadata_smoke_deployment.yaml` | Temporary Agent Identity smoke Deployment used by `check_metadata_auth.sh` |
+| `plain_client_deployment.yaml` | Temporary unannotated Ambient client Deployment used by `check_swp_connectivity.sh` |
 | `../cloudbuild.yaml` | Cloud Build config for the image |
 
 Templates use `${VAR}` placeholders. Only the lab's variables are substituted; the rest of your
 environment is never expanded into them.
 
-## Known Platform Blocker
+## Why SWP frontend mTLS fixed `UpstreamRemoteReset`
 
-Live cluster isolation verified the infrastructure and narrowed the remaining failure to a
-platform-level interaction between GKE Ambient Networking and GKE Metadata Server:
-
-- **Infrastructure setup:** PASS
-- **Agent Identity injection:** PASS
-- **SPIFFE credential material:** PASS (`x509.credential-bundle.private-key.pem` and trust bundle valid)
-- **Ambient egress configuration:** PASS (`cost-lab-egress` → `cost-lab-swp-backend` → `cost-lab-swp` → `cost-governance-gateway` restored and verified)
-- **Governed Gemini execution:** BLOCKED
-- **Root symptom:** GKE metadata-server (`169.254.169.254`) connection reset (`curl: (56) Recv failure: Connection reset by peer`, `HTTP 000`) **only** for Ambient-enrolled workloads (`cost-lab` namespace).
-- **Non-Ambient control:** Pod outside the Ambient namespace receives **HTTP 200** from `http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token`.
-- **Ambient minimal reproduction:** Minimal Deployment in `cost-lab` with the documented Agent Identity annotations receives **HTTP 000 / connection reset**.
-- **`GCPEgressPolicy` isolation:** Temporarily deleting `GCPEgressPolicy` (`cost-lab-egress`) did **not** change the behavior, proving the failure is not caused by `GCPEgressPolicy`, `GCPBackend`, Secure Web Proxy, Agent Gateway, the Python application, or Job vs Deployment workload shape. (`cost-lab-egress` and the full Ambient egress chain were restored.)
-- **Token policy API:** Native Google Token Management Preview API remains unavailable in this project (`NOT_FOUND: Method not found`).
-- **Lab enforcement & credentials:** `COST_LAB_ENFORCEMENT_MODE=lab` remains application-side (`enforced_by=lab_budget_controller`) and must never be described as Google Agent Gateway token-policy enforcement. Static credentials or API keys are intentionally not used to bypass Agent Identity.
-
-### Support Reproduction
-
-- **Cluster:** GKE `1.37.3-gke.1094000`, `Rapid` channel (`us-central1`)
-- **Features:** Dataplane V2 enabled, Ambient Networking enabled, Workload Identity enabled
-- **Auth client:** `google-auth 2.63.7`
-- **Project number:** `160827117460` (no organization parent → project-level trust domain)
-- **Trust domain:** `agents.global.proj-160827117460.system.id.goog`
-- **Minimal Deployment Pod annotations (in Ambient namespace `networking.gke.io/dataplane-mode=ambient`):**
-  ```yaml
-  iam.gke.io/spiffe-identity-type: "agent-identity"
-  iam.gke.io/identity: "spiffe://agents.global.proj-160827117460.system.id.goog/*"
-  iam.gke.io/inject-podcertificates: "true"
-  ```
-- **Working non-Ambient control:**
-  `curl -sS -o /dev/null -w "HTTP %{http_code}\n" -H "Metadata-Flavor: Google" http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token` → `HTTP 200`
-- **Failing Ambient metadata request (with or without `GCPEgressPolicy`):**
-  same `curl` command inside the Ambient namespace → `curl: (56) Recv failure: Connection reset by peer` (`HTTP 000`)
+Live `gke-ambient-node-proxy-accesslog` telemetry revealed `error_details: UpstreamRemoteReset`
+toward the internal `cost-lab-egress` tunnel listener while the Ambient proxy itself was healthy
+(xDS connected to Traffic Director, listeners/secrets ACKed). Because GKE Ambient tunnels outbound
+Pod connections to Secure Web Proxy over mTLS (`CONNECT`), an SWP created without
+`certificateUrls`, `serverTlsPolicy`, and `ports: [443, 80]` immediately resets the upstream
+tunnel. `setup_gateway.sh` and `verify_gateway.sh` now enforce all SWP mTLS prerequisites and
+attach L4 SNI governance via `AuthzPolicy` on `agentGateways/${GATEWAY_NAME}`.
 
 ## Manual reference (troubleshooting only)
 ```bash
