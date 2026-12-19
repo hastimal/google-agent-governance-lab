@@ -10,8 +10,12 @@ count. This module reproduces that behaviour deterministically. It then compares
 token-management policies, which block requests once a token budget is exhausted.
 
 > [!NOTE]
-> **Status:** the implementation and offline tests are complete. **No live benchmark
-> conclusions yet.** Results and findings will be added after live runs against a configured
+> **Infrastructure status:** the governed **network path** (GKE 1.37.3 Rapid → ambient egress
+> → Secure Web Proxy → self-managed Agent Gateway) has been brought up. The **Preview Token
+> Management API** (`TokenAggregationPolicy`/`TokenBudgetPolicy`) currently returns
+> `Method not found` for this project via both gcloud and REST v1alpha1. The lab therefore
+> supports `COST_LAB_ENFORCEMENT_MODE=lab`, in which an in-workload controller enforces the
+> budgets, alongside the authoritative `native` mode. **No live benchmark conclusions yet.** Results and findings will be added after live runs against a configured
 > Agent Gateway.
 
 | Mode | Path | Who enforces the budget |
@@ -121,32 +125,72 @@ the following:
 
 **The primary path is script-based** (see [infra/README.md](infra/README.md)). Requirements:
 GKE ≥ `1.37.2-gke.1042000` on the Rapid channel with ambient networking. Default region:
-`us-central1`.
+`us-central1`. First check Preview access (this never switches modes):
 
 ```bash
 export PROJECT_ID=my-project REGION=us-central1
-# one command, from scratch (also repairs an incompatible existing cluster/gateway):
-#   ASSUME_YES=yes RECREATE_CLUSTER=yes REPLACE_WRONG_GATEWAY=yes 02-cost/infra/setup_gateway.sh
-02-cost/infra/setup_gateway.sh       # APIs -> VPC -> GKE (created/validated: Rapid, >= 1.37.2-gke.1042000,
-                                     #   1x e2-standard-2, Dataplane V2, ambient, WI, Fleet) -> SWP
-                                     #   -> self-managed Agent Gateway -> token policies
-                                     #   -> ambient namespace -> GCPBackend -> GCPEgressPolicy
-                                     #   -> Workload Identity IAM (idempotent)
-02-cost/infra/verify_gateway.sh      # read-only; non-zero exit on any failure
-02-cost/infra/build_and_push.sh      # cost_lab image -> Artifact Registry
-02-cost/infra/run_governed.sh normal # Job in the ambient namespace; streams logs + verdict
-
-# only after confirming usage is attributed to cost-lab-normal (not Default):
-ATTRIBUTION_CONFIRMED=yes 02-cost/infra/run_governed.sh repetitive
-ATTRIBUTION_CONFIRMED=yes 02-cost/infra/run_governed.sh runaway
-
-CONFIRM_TEARDOWN=yes 02-cost/infra/teardown_gateway.sh   # removes only lab-created resources
+02-cost/infra/check_token_policy_access.sh   # AVAILABLE | UNAVAILABLE_METHOD | PERMISSION_DENIED | ERROR
 ```
+
+**Native (authoritative Google Agent Gateway token policies):**
+```bash
+COST_LAB_ENFORCEMENT_MODE=native 02-cost/infra/setup_gateway.sh   # fails if token policies can't be created
+02-cost/infra/verify_gateway.sh
+02-cost/infra/build_and_push.sh
+COST_LAB_ENFORCEMENT_MODE=native 02-cost/infra/run_governed.sh normal
+# after confirming attribution to cost-lab-normal (not Default):
+ATTRIBUTION_CONFIRMED=yes COST_LAB_ENFORCEMENT_MODE=native 02-cost/infra/run_governed.sh runaway
+```
+
+**Preview-blocked lab (token budgets enforced by the experiment controller):**
+```bash
+COST_LAB_ENFORCEMENT_MODE=lab 02-cost/infra/setup_gateway.sh      # skips token policies, loud warning
+COST_LAB_ENFORCEMENT_MODE=lab 02-cost/infra/verify_gateway.sh     # policies SKIPPED, network must PASS
+02-cost/infra/build_and_push.sh
+COST_LAB_ENFORCEMENT_MODE=lab 02-cost/infra/run_governed.sh normal
+COST_LAB_ENFORCEMENT_MODE=lab 02-cost/infra/run_governed.sh repetitive
+COST_LAB_ENFORCEMENT_MODE=lab 02-cost/infra/run_governed.sh runaway
+```
+
+`CONFIRM_TEARDOWN=yes 02-cost/infra/teardown_gateway.sh` removes only lab-created resources.
+
+### Enforcement modes: `COST_LAB_ENFORCEMENT_MODE=native|lab`
+
+| | `native` (default, authoritative) | `lab` (Preview API unavailable) |
+|---|---|---|
+| Network path | pod → ambient egress → SWP → self-managed Agent Gateway → Gemini | **same** |
+| Token policies | `TokenAggregationPolicy` + `TokenBudgetPolicy` created; setup **fails** if they can't be | **not created**; setup prints a warning |
+| Who blocks | Agent Gateway returns HTTP 429 | the in-workload `LabBudgetController` returns a synthetic 429-equivalent before the request is sent |
+| `enforced_by` | `agent_gateway` | `lab_budget_controller` (never `agent_gateway`) |
+| Console | `⛔ BLOCKED by Google Agent Gateway token policy (HTTP 429)` | `⛔ BLOCKED by LAB budget controller — not Google Agent Gateway token policy` |
+| Token-group attribution | `cost-lab-<scenario>` groups; must be confirmed before non-`normal` runs | not claimed (`token_group` is empty); no confirmation step |
+| `verify_gateway.sh` | token policies required | token policies `SKIPPED (Preview unavailable)`; gateway, SWP, ambient and WI must still pass |
+
+- **No automatic fallback.** The mode is never switched for you. `check_token_policy_access.sh`
+  only reports `AVAILABLE`, `UNAVAILABLE_METHOD`, `PERMISSION_DENIED` or `ERROR`, and records
+  the result so runs can report `native_token_policy_available`.
+- **How lab mode counts tokens.** The lab controller uses the scenario pools (normal 5,000 ·
+  repetitive 5,000 · retry_loop 8,000 · runaway 5,000) and the **actual** Gemini
+  `usage_metadata` (input + output + thinking). Before each request it checks the pool. Once
+  the pool is exhausted, no further requests reach Gemini.
+- **Gateway 429s in lab mode.** No native policy exists, so a 429 from the gateway is treated as
+  a transient error, never as a budget block.
+- **Output fields.** JSON and CSV outputs include `enforcement_mode`, `enforced_by`,
+  `native_token_policy_available`, `budget_tokens`, `tokens_consumed`, `budget_remaining`,
+  `blocked_by_budget`, `http_status`, `scenario`, `step`, and input/output/thinking/total tokens.
+
+> [!IMPORTANT]
+> **Research integrity:** lab-mode blocking must **never** be described as Agent Gateway
+> token-budget enforcement. Use wording such as: *"The Agent Gateway networking path was
+> validated, while token-budget enforcement was reproduced by the lab controller because the
+> Preview Token Management API was unavailable to the project."*
 
 The governed benchmark runs as a Kubernetes Job (`infra/cost_lab_job.yaml`) in namespace
 `cost-lab` with service account `cost-lab-agent`. It authenticates with Workload Identity
-(ADC), has no API keys, and uses `COST_LAB_GATEWAY_MODE=regional_endpoint`. Only
-`blocked_by_budget` with `enforced_by=agent_gateway` (HTTP 429) counts as budget enforcement.
+(ADC), has no API keys, and uses `COST_LAB_GATEWAY_MODE=regional_endpoint`. In **native** mode only `blocked_by_budget`
+with `enforced_by=agent_gateway` (HTTP 429) counts as Agent Gateway enforcement. In **lab**
+mode the equivalent result is `enforced_by=lab_budget_controller`, which is lab enforcement
+and not Google's.
 
 > [!NOTE]
 > The gateway manifest uses `protocols: [MCP]` because the current self-managed Agent Gateway
@@ -272,6 +316,12 @@ pytest -m live 02-cost    # live: ungoverned smoke; governed smoke runs only if 
   can still vary slightly between live runs.
 
 ## Results
+
+> [!IMPORTANT]
+> **Research integrity:** lab-mode blocking must **never** be described as Agent Gateway
+> token-budget enforcement. Use wording such as: *"The Agent Gateway networking path was
+> validated, while token-budget enforcement was reproduced by the lab controller because the
+> Preview Token Management API was unavailable to the project."*
 
 *Pending live runs. This section will report ungoverned versus governed tokens, cost, blocking
 step and latency once the gateway benchmark has been run.*

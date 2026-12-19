@@ -27,6 +27,7 @@ flowchart LR
 | `verify_gateway.sh` | Read-only checks; exits non-zero if anything is missing or misconfigured. |
 | `build_and_push.sh` | Builds the `cost_lab` image (Cloud Build by default, or `BUILDER=docker`) and pushes it to Artifact Registry. |
 | `run_governed.sh <scenario>` | Runs the governed benchmark as a Job **inside the ambient namespace**, streams logs, collects results and prints the final status and verdict. |
+| `check_token_policy_access.sh` | Read-only probe of the Preview Token Management API (gcloud, then REST). Prints `AVAILABLE` / `UNAVAILABLE_METHOD` / `PERMISSION_DENIED` / `ERROR` (exit 0/3/4/5). Never switches the mode. |
 | `collect_results.sh <scenario> [log]` | Pulls the JSON report out of the Job logs into `02-cost/results/<ts>_gke-<scenario>/`. |
 | `teardown_gateway.sh` | Deletes **only** resources that the lab scripts created. Requires `CONFIRM_TEARDOWN=yes`. |
 
@@ -64,7 +65,8 @@ flowchart LR
 | `AR_REPO` / `IMAGE_NAME` / `IMAGE_TAG` | `cost-lab` / `cost-lab` / git short SHA | Artifact Registry image |
 | `BUILDER` | `cloudbuild` | or `docker` |
 | `COST_LAB_MODEL` / `COST_LAB_THINKING_LEVEL` | `gemini-3.8-flash` / `LOW` | passed to the Job |
-| `ATTRIBUTION_CONFIRMED` | — | must be `yes` to run any scenario other than `normal` (see validation flow) |
+| `COST_LAB_ENFORCEMENT_MODE` | `native` | `native` or `lab` (see [Enforcement modes](#enforcement-modes-cost_lab_enforcement_modenativelab)) |
+| `ATTRIBUTION_CONFIRMED` | — | **native only:** must be `yes` to run any scenario other than `normal` |
 | `ASSUME_YES` | — | `yes` skips the confirmation prompt in setup |
 
 ## Primary workflow
@@ -72,11 +74,59 @@ flowchart LR
 ```bash
 cd 02-cost/infra
 export PROJECT_ID=my-project            # REGION defaults to us-central1
-./setup_gateway.sh                      # builds the complete governed environment from scratch
-./verify_gateway.sh                     # read-only; must pass
-./build_and_push.sh                     # cost_lab image -> Artifact Registry
-./run_governed.sh normal                # first step of the validation flow (below)
+./check_token_policy_access.sh          # AVAILABLE | UNAVAILABLE_METHOD | PERMISSION_DENIED | ERROR
 ```
+
+**Native (authoritative Google path)**, when the Token Management Preview is available:
+```bash
+COST_LAB_ENFORCEMENT_MODE=native ./setup_gateway.sh
+./verify_gateway.sh
+./build_and_push.sh
+COST_LAB_ENFORCEMENT_MODE=native ./run_governed.sh normal
+# confirm attribution to cost-lab-normal (not Default), then:
+ATTRIBUTION_CONFIRMED=yes COST_LAB_ENFORCEMENT_MODE=native ./run_governed.sh runaway
+```
+
+**Preview-blocked lab**, when check returns `UNAVAILABLE_METHOD`:
+```bash
+COST_LAB_ENFORCEMENT_MODE=lab ./setup_gateway.sh
+COST_LAB_ENFORCEMENT_MODE=lab ./verify_gateway.sh
+./build_and_push.sh
+COST_LAB_ENFORCEMENT_MODE=lab ./run_governed.sh normal
+COST_LAB_ENFORCEMENT_MODE=lab ./run_governed.sh repetitive
+COST_LAB_ENFORCEMENT_MODE=lab ./run_governed.sh runaway
+```
+
+## Enforcement modes: `COST_LAB_ENFORCEMENT_MODE=native|lab`
+
+| | `native` (default, authoritative) | `lab` (Preview API unavailable) |
+|---|---|---|
+| Network path | pod → ambient egress → SWP → self-managed Agent Gateway → Gemini | **same** |
+| Token policies | `TokenAggregationPolicy` + `TokenBudgetPolicy` created; setup **fails** if they can't be | **not created**; setup prints a warning |
+| Who blocks | Agent Gateway returns HTTP 429 | the in-workload `LabBudgetController` returns a synthetic 429-equivalent before the request is sent |
+| `enforced_by` | `agent_gateway` | `lab_budget_controller` (never `agent_gateway`) |
+| Console | `⛔ BLOCKED by Google Agent Gateway token policy (HTTP 429)` | `⛔ BLOCKED by LAB budget controller — not Google Agent Gateway token policy` |
+| Token-group attribution | `cost-lab-<scenario>` groups; must be confirmed before non-`normal` runs | not claimed (`token_group` is empty); no confirmation step |
+| `verify_gateway.sh` | token policies required | token policies `SKIPPED (Preview unavailable)`; gateway, SWP, ambient and WI must still pass |
+
+- **No automatic fallback.** The mode is never switched for you. `check_token_policy_access.sh`
+  only reports `AVAILABLE`, `UNAVAILABLE_METHOD`, `PERMISSION_DENIED` or `ERROR`, and records
+  the result so runs can report `native_token_policy_available`.
+- **How lab mode counts tokens.** The lab controller uses the scenario pools (normal 5,000 ·
+  repetitive 5,000 · retry_loop 8,000 · runaway 5,000) and the **actual** Gemini
+  `usage_metadata` (input + output + thinking). Before each request it checks the pool. Once
+  the pool is exhausted, no further requests reach Gemini.
+- **Gateway 429s in lab mode.** No native policy exists, so a 429 from the gateway is treated as
+  a transient error, never as a budget block.
+- **Output fields.** JSON and CSV outputs include `enforcement_mode`, `enforced_by`,
+  `native_token_policy_available`, `budget_tokens`, `tokens_consumed`, `budget_remaining`,
+  `blocked_by_budget`, `http_status`, `scenario`, `step`, and input/output/thinking/total tokens.
+
+> [!IMPORTANT]
+> **Research integrity:** lab-mode blocking must **never** be described as Agent Gateway
+> token-budget enforcement. Use wording such as: *"The Agent Gateway networking path was
+> validated, while token-budget enforcement was reproduced by the lab controller because the
+> Preview Token Management API was unavailable to the project."*
 
 **One-command setup**, including repairing an existing incompatible cluster or gateway:
 
@@ -119,9 +169,9 @@ When you're done: `CONFIRM_TEARDOWN=yes ./teardown_gateway.sh`
 6. **Self-managed Agent Gateway** `GATEWAY_NAME` with `selfManaged.resourceUris` pointing at
    the SWP and `protocols: [MCP]` (see [About the `protocols` field](#about-the-protocols-field)). The script refuses to continue if a **googleManaged** gateway already uses that
    name, because token policies need a self-managed gateway.
-7. **TokenAggregationPolicy** from `../policies/token_aggregation_policy.yaml`. It must exist
+7. *(native only; skipped in lab mode)* **TokenAggregationPolicy** from `../policies/token_aggregation_policy.yaml`. It must exist
    before the budget policy.
-8. **TokenBudgetPolicy** from `../policies/token_budget_policy.yaml`: four HOURLY pools,
+8. *(native only; skipped in lab mode)* **TokenBudgetPolicy** from `../policies/token_budget_policy.yaml`: four HOURLY pools,
    `dryRun: false`.
 9. **Kubernetes** namespace (labels `lab=cost-lab` and
    `networking.gke.io/dataplane-mode=ambient`) and service account.

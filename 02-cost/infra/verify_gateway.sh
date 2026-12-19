@@ -8,6 +8,7 @@ source "$(dirname "$0")/lib.sh"
 FAILS=0
 pass() { ok "$*"; }
 fail() { printf '  \033[31m✘\033[0m %s\n' "$*" >&2; FAILS=$((FAILS + 1)); }
+skipped() { printf '  \033[33m⊘\033[0m %s\n' "$*" >&2; }
 
 # check <label> <gcloud args...>: resource describe must succeed
 check() {
@@ -22,6 +23,8 @@ check() {
 log "Preflight"
 require_tools gcloud kubectl
 require_config
+validate_enforcement_mode
+[ "$ENFORCEMENT_MODE" = lab ] && lab_mode_banner
 print_config
 
 log "APIs enabled"
@@ -175,36 +178,13 @@ else
   else fail "gateway does not reference $swp_uri"; fi
 fi
 
-log "Token management policies (gcloud alpha, REST v1alpha1 fallback)"
-target="agentGateways/${GATEWAY_NAME}"
-bj=""
-for kind in aggregation:"$AGG_POLICY_NAME" budget:"$BUDGET_POLICY_NAME"; do
-  k="${kind%%:*}"; name="${kind#*:}"; rc=0; err="$BUILD_DIR/policy-$k.err"
-  mkdir -p "$BUILD_DIR"
-  pj="$("$LAB_PYTHON" "$INFRA_DIR/token_policy.py" describe --kind "$k" --name "$name" \
-    --project "$PROJECT_ID" --location "$REGION" 2>"$err")" || rc=$?
-  case "$rc" in
-    0)  pass "token $k policy $name exists in $REGION";;
-    20) fail "token $k policy $name not found in $REGION"; continue;;
-    11) fail "token $k policy: method unavailable ($(tail -1 "$err"))"; continue;;
-    12) fail "token $k policy: permission denied ($(tail -1 "$err"))"; continue;;
-    *)  fail "token $k policy $name: describe failed ($(tail -1 "$err"))"; continue;;
-  esac
-  if printf '%s' "$pj" | grep -q "locations/${REGION}/${target}"; then
-    pass "$name targets ${target} in ${REGION}"
-  else
-    fail "$name does not target locations/${REGION}/${target}"
-  fi
-  [ "$k" = budget ] && bj="$pj"
-done
-for pool in pool-normal pool-repetitive pool-retry pool-runaway; do
-  if printf '%s' "$bj" | grep -q "\"$pool\""; then pass "budget pool $pool"
-  else fail "budget pool $pool missing"; fi
-done
+log "Token management policies (enforcement mode: $ENFORCEMENT_MODE)"
+verify_token_policies
 
 echo
 if [ "$FAILS" -eq 0 ]; then
-  log "All checks passed. Infrastructure looks correct."
+  log "All checks passed. Infrastructure looks correct (enforcement mode: $ENFORCEMENT_MODE)."
+  if [ "$ENFORCEMENT_MODE" = lab ]; then echo "  $LAB_MODE_WARNING"; fi
   echo "  This does NOT prove enforcement; run the first governed live run checklist"
   echo "  (02-cost/policies/README.md section 6)."
 else

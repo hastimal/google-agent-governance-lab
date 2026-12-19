@@ -62,6 +62,13 @@ COST_LAB_MODEL="${COST_LAB_MODEL:-gemini-3.8-flash}"
 COST_LAB_THINKING_LEVEL="${COST_LAB_THINKING_LEVEL:-LOW}"
 SCENARIOS="normal repetitive retry_loop runaway"
 
+# Budget enforcement for governed runs (never switched automatically):
+#   native: Google Agent Gateway TokenAggregationPolicy + TokenBudgetPolicy (authoritative)
+#   lab:    in-workload LabBudgetController; token policies are NOT created
+ENFORCEMENT_MODE="${COST_LAB_ENFORCEMENT_MODE:-native}"
+ACCESS_FILE="${INFRA_DIR}/.state/token_policy_access.txt"
+LAB_MODE_WARNING="LAB ENFORCEMENT MODE: token budgets are enforced by the experiment controller, not Google Agent Gateway."
+
 REQUIRED_APIS="compute.googleapis.com container.googleapis.com networkservices.googleapis.com \
 networksecurity.googleapis.com certificatemanager.googleapis.com aiplatform.googleapis.com \
 agentregistry.googleapis.com logging.googleapis.com monitoring.googleapis.com \
@@ -127,12 +134,12 @@ render() {
   export PROJECT_ID REGION NETWORK SUBNET CLUSTER_NAME SWP_NAME SWP_POLICY_NAME SWP_ADDRESS \
     GATEWAY_NAME K8S_NAMESPACE K8S_SA SWP_BACKEND_NAME EGRESS_POLICY_NAME EXCLUDE_CIDRS_YAML \
     AGENT_GATEWAY_PROTOCOLS_YAML JOB_NAME IMAGE COST_LAB_SCENARIO COST_LAB_SCENARIO_LABEL \
-    COST_LAB_MODEL COST_LAB_THINKING_LEVEL
+    COST_LAB_MODEL COST_LAB_THINKING_LEVEL ENFORCEMENT_MODE NATIVE_TOKEN_POLICY_AVAILABLE
   envsubst '${PROJECT_ID} ${REGION} ${NETWORK} ${SUBNET} ${CLUSTER_NAME} ${SWP_NAME} \
 ${SWP_POLICY_NAME} ${SWP_ADDRESS} ${GATEWAY_NAME} ${K8S_NAMESPACE} ${K8S_SA} \
 ${SWP_BACKEND_NAME} ${EGRESS_POLICY_NAME} ${EXCLUDE_CIDRS_YAML} ${AGENT_GATEWAY_PROTOCOLS_YAML} \
 ${JOB_NAME} ${IMAGE} ${COST_LAB_SCENARIO} ${COST_LAB_SCENARIO_LABEL} ${COST_LAB_MODEL} \
-${COST_LAB_THINKING_LEVEL}' < "$1" > "$2"
+${COST_LAB_THINKING_LEVEL} ${ENFORCEMENT_MODE} ${NATIVE_TOKEN_POLICY_AVAILABLE}' < "$1" > "$2"
 }
 
 # ---- Agent Gateway protocol schema ---------------------------------------------------------
@@ -319,6 +326,7 @@ job_vars() {
   COST_LAB_SCENARIO="$1"
   COST_LAB_SCENARIO_LABEL="$(echo "$1" | tr '_' '-')"
   JOB_NAME="cost-lab-${COST_LAB_SCENARIO_LABEL}"
+  NATIVE_TOKEN_POLICY_AVAILABLE="$(native_token_policy_flag)"
   IMAGE="${IMAGE:-$(cat "$IMAGE_FILE" 2>/dev/null || true)}"
 }
 
@@ -350,4 +358,99 @@ render_policy() {
   mkdir -p "$(dirname "$2")"
   sed -e "s/PROJECT_ID/${PROJECT_ID}/g" -e "s/REGION/${REGION}/g" \
       -e "s/GATEWAY_NAME/${GATEWAY_NAME}/g" "$1" > "$2"
+}
+
+# ---- enforcement mode / token policies ----------------------------------------------------
+validate_enforcement_mode() {
+  case "$ENFORCEMENT_MODE" in
+    native|lab) ;;
+    *) die "COST_LAB_ENFORCEMENT_MODE='$ENFORCEMENT_MODE' is invalid; use native or lab";;
+  esac
+}
+
+lab_mode_banner() {
+  printf '\033[1;33m%s\033[0m\n' "!!! ${LAB_MODE_WARNING}" >&2
+  printf '%s\n' "    Google Agent Gateway networking is used; TokenAggregationPolicy/TokenBudgetPolicy are NOT." >&2
+}
+
+# native_token_policy_flag: true|false|unknown from the last check_token_policy_access.sh
+native_token_policy_flag() {
+  case "$(cat "$ACCESS_FILE" 2>/dev/null || true)" in
+    AVAILABLE) echo true;;
+    UNAVAILABLE_METHOD|PERMISSION_DENIED) echo false;;
+    *) [ "$ENFORCEMENT_MODE" = native ] && echo true || echo unknown;;
+  esac
+}
+
+# apply_token_policy <kind> <name> <rendered yaml> <state-key>
+# gcloud alpha import first; REST v1alpha1 fallback only on CLI-surface / "Method not found".
+# Any failure stops setup with a classified error (never treated as success).
+apply_token_policy() {
+  local kind=$1 name=$2 src=$3 key=$4 out rc=0 fb=""
+  [ "${TOKEN_POLICY_REST_FALLBACK:-yes}" = yes ] || fb="--no-rest-fallback"
+  # shellcheck disable=SC2086
+  out="$("$LAB_PYTHON" "$INFRA_DIR/token_policy.py" apply --kind "$kind" --name "$name" \
+    --project "$PROJECT_ID" --location "$REGION" --source "$src" $fb)" || rc=$?
+  case "$rc" in
+    0) ;;
+    10) die "token $kind policy: gcloud CLI surface missing and REST fallback unavailable/disabled (see above)";;
+    11) die "token $kind policy: method unavailable (Preview API not enabled for $PROJECT_ID?) (see above)";;
+    12) die "token $kind policy: permission denied (IAM); grant networksecurity admin rights (see above)";;
+    13) die "token $kind policy: schema/validation error in $src (see above)";;
+    *)  die "token $kind policy: failed (exit $rc, see above)";;
+  esac
+  printf '%s\n' "$out" | grep -qx 'existed=yes' || record_created "$key"
+  ok "token $kind policy $name ($(printf '%s\n' "$out" | sed -n 's/^applied-via=//p'))"
+}
+
+# setup_token_policies: native -> create both (fatal on failure, no fallback to lab);
+#                       lab    -> skip with a loud warning.
+setup_token_policies() {
+  validate_enforcement_mode
+  if [ "$ENFORCEMENT_MODE" = lab ]; then
+    lab_mode_banner
+    warn "SKIPPED TokenAggregationPolicy $AGG_POLICY_NAME and TokenBudgetPolicy $BUDGET_POLICY_NAME (lab mode)"
+    return 0
+  fi
+  render_policy "$POLICY_DIR/token_aggregation_policy.yaml" "$BUILD_DIR/token_aggregation_policy.yaml"
+  apply_token_policy aggregation "$AGG_POLICY_NAME" "$BUILD_DIR/token_aggregation_policy.yaml" \
+    "token-aggregation-policy:$AGG_POLICY_NAME"
+  render_policy "$POLICY_DIR/token_budget_policy.yaml" "$BUILD_DIR/token_budget_policy.yaml"
+  apply_token_policy budget "$BUDGET_POLICY_NAME" "$BUILD_DIR/token_budget_policy.yaml" \
+    "token-budget-policy:$BUDGET_POLICY_NAME"
+}
+
+# verify_token_policies: caller defines pass/fail/skipped. native requires both policies;
+# lab marks them SKIPPED (Preview unavailable), never failed.
+verify_token_policies() {
+  local target k name rc pj err bj="" pool
+  if [ "$ENFORCEMENT_MODE" = lab ]; then
+    skipped "TokenAggregationPolicy $AGG_POLICY_NAME: SKIPPED (Preview unavailable; lab enforcement mode)"
+    skipped "TokenBudgetPolicy $BUDGET_POLICY_NAME: SKIPPED (Preview unavailable; lab enforcement mode)"
+    return 0
+  fi
+  target="agentGateways/${GATEWAY_NAME}"
+  mkdir -p "$BUILD_DIR"
+  for kind in aggregation:"$AGG_POLICY_NAME" budget:"$BUDGET_POLICY_NAME"; do
+    k="${kind%%:*}"; name="${kind#*:}"; rc=0; err="$BUILD_DIR/policy-$k.err"
+    pj="$("$LAB_PYTHON" "$INFRA_DIR/token_policy.py" describe --kind "$k" --name "$name" \
+      --project "$PROJECT_ID" --location "$REGION" 2>"$err")" || rc=$?
+    case "$rc" in
+      0)  pass "token $k policy $name exists in $REGION";;
+      20) fail "token $k policy $name not found in $REGION"; continue;;
+      11) fail "token $k policy: method unavailable ($(tail -1 "$err"))"; continue;;
+      12) fail "token $k policy: permission denied ($(tail -1 "$err"))"; continue;;
+      *)  fail "token $k policy $name: describe failed ($(tail -1 "$err"))"; continue;;
+    esac
+    if printf '%s' "$pj" | grep -q "locations/${REGION}/${target}"; then
+      pass "$name targets ${target} in ${REGION}"
+    else
+      fail "$name does not target locations/${REGION}/${target}"
+    fi
+    [ "$k" = budget ] && bj="$pj"
+  done
+  for pool in pool-normal pool-repetitive pool-retry pool-runaway; do
+    if printf '%s' "$bj" | grep -q "\"$pool\""; then pass "budget pool $pool"
+    else fail "budget pool $pool missing"; fi
+  done
 }

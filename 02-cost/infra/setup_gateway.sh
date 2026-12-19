@@ -21,6 +21,8 @@ require_tools gcloud kubectl envsubst sed
   || die "$LAB_PYTHON lacks PyYAML (needed for token policies); use the repo .venv or pip install pyyaml"
 require_config
 validate_gateway_protocols      # before ANY gcloud mutation
+validate_enforcement_mode
+[ "$ENFORCEMENT_MODE" = lab ] && lab_mode_banner
 print_config
 if [ "${ASSUME_YES:-}" != "yes" ]; then
   printf 'This creates billable resources (GKE, Secure Web Proxy). Continue? [y/N] '
@@ -150,36 +152,8 @@ else
   import_gateway
 fi
 
-# apply_token_policy <kind> <name> <rendered yaml> <state-key>
-# gcloud alpha import first; REST v1alpha1 fallback only on CLI-surface / "Method not found".
-# Any failure stops setup with a classified error (never treated as success).
-apply_token_policy() {
-  local kind=$1 name=$2 src=$3 key=$4 out rc=0 fb=""
-  [ "${TOKEN_POLICY_REST_FALLBACK:-yes}" = yes ] || fb="--no-rest-fallback"
-  # shellcheck disable=SC2086
-  out="$("$LAB_PYTHON" "$INFRA_DIR/token_policy.py" apply --kind "$kind" --name "$name" \
-    --project "$PROJECT_ID" --location "$REGION" --source "$src" $fb)" || rc=$?
-  case "$rc" in
-    0) ;;
-    10) die "token $kind policy: gcloud CLI surface missing and REST fallback unavailable/disabled (see above)";;
-    11) die "token $kind policy: method unavailable (Preview API not enabled for $PROJECT_ID?) (see above)";;
-    12) die "token $kind policy: permission denied (IAM); grant networksecurity admin rights (see above)";;
-    13) die "token $kind policy: schema/validation error in $src (see above)";;
-    *)  die "token $kind policy: failed (exit $rc, see above)";;
-  esac
-  printf '%s\n' "$out" | grep -qx 'existed=yes' || record_created "$key"
-  ok "token $kind policy $name ($(printf '%s\n' "$out" | sed -n 's/^applied-via=//p'))"
-}
-
-log "7. TokenAggregationPolicy (must exist before the budget policy)"
-render_policy "$POLICY_DIR/token_aggregation_policy.yaml" "$BUILD_DIR/token_aggregation_policy.yaml"
-apply_token_policy aggregation "$AGG_POLICY_NAME" "$BUILD_DIR/token_aggregation_policy.yaml" \
-  "token-aggregation-policy:$AGG_POLICY_NAME"
-
-log "8. TokenBudgetPolicy (HOURLY pools, dryRun: false)"
-render_policy "$POLICY_DIR/token_budget_policy.yaml" "$BUILD_DIR/token_budget_policy.yaml"
-apply_token_policy budget "$BUDGET_POLICY_NAME" "$BUILD_DIR/token_budget_policy.yaml" \
-  "token-budget-policy:$BUDGET_POLICY_NAME"
+log "7-8. Token management policies (enforcement mode: $ENFORCEMENT_MODE)"
+setup_token_policies
 
 log "9. Kubernetes namespace (ambient) + service account"
 render "$MANIFEST_DIR/k8s_agent.yaml" "$BUILD_DIR/k8s_agent.yaml"
@@ -232,7 +206,9 @@ cat <<EOF
          -> Agent Gateway $GATEWAY_NAME (token policies) -> ${REGION}-aiplatform.googleapis.com
   1. Run: 02-cost/infra/verify_gateway.sh
   2. Build the image:   02-cost/infra/build_and_push.sh
-  3. Validate in order: 02-cost/infra/run_governed.sh normal   (then repetitive, runaway)
+  3. Validate in order: COST_LAB_ENFORCEMENT_MODE=$ENFORCEMENT_MODE 02-cost/infra/run_governed.sh normal
+     (then repetitive, runaway)
+  Enforcement mode: $ENFORCEMENT_MODE$( [ "$ENFORCEMENT_MODE" = lab ] && printf '\n  !!! %s' "$LAB_MODE_WARNING")
   4. Follow the first governed live run checklist (02-cost/infra/README.md).
   Created-by-lab resources are tracked in: ${STATE_FILE#"$MODULE_DIR"/}
 EOF

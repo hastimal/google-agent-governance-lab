@@ -23,6 +23,19 @@ from .transports import MODES
 
 BAR = 30
 
+LAB_WARNING = ("⚠ LAB ENFORCEMENT MODE: token budgets are enforced by the experiment controller, "
+               "not Google Agent Gateway.")
+LAB_BLOCK = "⛔ BLOCKED by LAB budget controller — not Google Agent Gateway token policy"
+
+
+def blocked_banner(enforced_by: str | None) -> str:
+    """Unambiguous console label for a budget block."""
+    if enforced_by == "agent_gateway":
+        return "⛔ BLOCKED by Google Agent Gateway token policy (HTTP 429)"
+    if enforced_by == "lab_budget_controller":
+        return LAB_BLOCK
+    return "⛔ BLOCKED by simulated budget (dry run — not Google, not live)"
+
 
 def _bar(used: int, budget: int | None) -> str:
     if not budget:
@@ -72,7 +85,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"# ---- {f.name}\n{f.read_text()}")
         return 0
 
-    cfg = CostSettings()
+    try:
+        cfg = CostSettings()
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     overrides = {}
     if args.budget is not None:
         overrides["budget_override"] = args.budget
@@ -98,21 +115,29 @@ def main(argv: list[str] | None = None) -> int:
                   "or use --dry-run", file=sys.stderr)
             return 2
 
+    if "governed" in modes and not args.dry_run and cfg.enforcement_mode == "lab":
+        print(LAB_WARNING)
     state = {"budget": None}
 
     def on_start(mode, sc, transport):
         state["budget"] = (cfg.budget_override or sc.budget_tokens) if transport.governed else None
         if not args.quiet:
-            group = f" · token_group={sc.token_group}" if transport.governed else ""
+            lab = transport.governed and not args.dry_run and cfg.enforcement_mode == "lab"
+            if transport.governed and not lab:
+                group = f" · token_group={sc.token_group}"
+            elif lab:
+                group = f" · lab pool={sc.name} ({state['budget']:,} tokens)"
+            else:
+                group = ""
             print(f"\n▶ {mode.upper()} · {sc.name} · transport={transport.name}{group}")
 
     def on_step(rec):
         if args.quiet:
             return
         if rec.status == "blocked":
-            who = "Agent Gateway" if rec.enforced_by == "agent_gateway" else "simulated budget"
-            print(f"  ⛔ step {rec.step:>2} BLOCKED by {who} (HTTP {rec.http_status}) at "
-                  f"{rec.cumulative_tokens:,} tokens — no further requests sent")
+            print(f"  {blocked_banner(rec.enforced_by)} — step {rec.step}, HTTP "
+                  f"{rec.http_status}, {rec.cumulative_tokens:,} tokens consumed; "
+                  "no further requests sent")
             return
         if rec.status == "error":
             print(f"  ✖ step {rec.step:>2} ERROR {rec.error}")
@@ -161,7 +186,8 @@ def emit_json(report: dict) -> None:
 
     payload = {k: v for k, v in report.items() if not k.startswith("_")}
     payload["steps"] = [
-        {"mode": r.mode, "scenario": r.scenario, **s.to_dict()}
+        {"mode": r.mode, "scenario": r.scenario, **s.to_dict(),
+         "native_token_policy_available": r.ledger.native_token_policy_available}
         for r in report.get("_runs", []) for s in r.ledger.steps
     ]
     print(JSON_BEGIN)

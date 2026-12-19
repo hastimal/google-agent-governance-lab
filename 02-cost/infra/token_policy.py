@@ -278,10 +278,56 @@ class PolicyApplier:
                               f"operation failed: {err}", "rest")
 
 
+def probe_access(project: str, location: str, run: Callable = run_cmd,
+                 http: Callable = http_request) -> tuple[str, str]:
+    """Read-only check of Token Management API availability (LIST aggregation policies).
+
+    Returns (status, detail) with status in AVAILABLE | UNAVAILABLE_METHOD |
+    PERMISSION_DENIED | ERROR. gcloud alpha first; REST v1alpha1 on CLI-surface /
+    Method-not-found. Never changes anything and never selects an enforcement mode.
+    """
+    r = run(["gcloud", "alpha", "network-security", "token-aggregation-policies", "list",
+             f"--location={location}", f"--project={project}", "--format=value(name)"])
+    if r.code == 0:
+        return "AVAILABLE", "gcloud alpha list succeeded"
+    gcat = classify(r.err)
+    if gcat not in ("cli_surface", "method_unavailable"):
+        return _probe_status(gcat), f"gcloud: {r.err.strip()[:300]}"
+    t = run(["gcloud", "auth", "print-access-token"])
+    if t.code != 0 or not t.out.strip():
+        return "ERROR", f"gcloud: {r.err.strip()[:200]}; cannot get access token for REST"
+    status, payload = http("GET", f"{API}/projects/{project}/locations/{location}/"
+                           "tokenAggregationPolicies", t.out.strip(), project)
+    if status == 200:
+        return "AVAILABLE", "REST v1alpha1 list succeeded (gcloud surface unavailable)"
+    rcat = classify(_err_text(payload), status)
+    detail = f"gcloud: {r.err.strip()[:200]} | REST {status}: {_err_text(payload)[:200]}"
+    return _probe_status(rcat), detail
+
+
+def _probe_status(category: str) -> str:
+    return {"method_unavailable": "UNAVAILABLE_METHOD", "iam": "PERMISSION_DENIED"}.get(
+        category, "ERROR")
+
+
+PROBE_EXIT = {"AVAILABLE": 0, "UNAVAILABLE_METHOD": 3, "PERMISSION_DENIED": 4, "ERROR": 5}
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
+    pr = sub.add_parser("probe", help="check Token Management API access (read-only)")
+    pr.add_argument("--project", required=True)
+    pr.add_argument("--location", required=True)
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] == "probe":
+        a0 = p.parse_args(argv)
+        status, detail = probe_access(a0.project, a0.location)
+        print(detail, file=sys.stderr)
+        print(status)
+        return PROBE_EXIT[status]
     a = sub.add_parser("apply")
     a.add_argument("--kind", required=True, choices=list(KINDS))
     a.add_argument("--name", required=True)

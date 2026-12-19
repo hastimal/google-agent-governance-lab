@@ -87,12 +87,14 @@ class GatewayTransport(DirectTransport):
     name = "agent_gateway"
     governed = True
 
-    def __init__(self, *args: Any, treat_all_429: bool = True, **kwargs: Any):
+    def __init__(self, *args: Any, treat_all_429: bool = True, budget_429: bool = True,
+                 **kwargs: Any):
         super().__init__(*args, **kwargs)
         self.treat_all_429 = treat_all_429
+        self.budget_429 = budget_429  # False in lab mode: no native policy can emit a budget 429
 
     def classify_error(self, exc: Exception, status: int | None) -> LLMCall | None:
-        if is_budget_block(exc, status, self.treat_all_429):
+        if self.budget_429 and is_budget_block(exc, status, self.treat_all_429):
             return LLMCall(status=BLOCKED, http_status=status, enforced_by="agent_gateway",
                            error=f"{type(exc).__name__}: {exc}")
         return None

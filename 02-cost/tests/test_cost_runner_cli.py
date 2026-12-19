@@ -22,7 +22,7 @@ def test_run_matrix_outputs(tmp_path, scenarios, cfg):
 def test_cli_dry_run_shows_block(tmp_path, capsys):
     assert main(["run", "--dry-run", "--scenario", "runaway", "--out", str(tmp_path)]) == 0
     out = capsys.readouterr().out
-    assert "BLOCKED by simulated budget (HTTP 429)" in out and "DRY RUN" in out
+    assert "BLOCKED by simulated budget" in out and "HTTP 429" in out and "DRY RUN" in out
     assert "runaway_capped" in out and "blocked_by_budget" in out
 
 

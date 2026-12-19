@@ -28,6 +28,12 @@ class StepRecord:
     http_status: int | None
     enforced_by: str | None
     error: str | None
+    # budget accounting (governed runs; None/False otherwise)
+    budget_tokens: int | None = None
+    tokens_consumed: int = 0
+    budget_remaining: int | None = None
+    blocked_by_budget: bool = False
+    enforcement_mode: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -43,6 +49,8 @@ class Ledger:
     usage: TokenUsage = field(default_factory=TokenUsage)
     alert_step: int | None = None
     blocked_step: int | None = None
+    enforcement_mode: str | None = None          # native | lab | simulator | None (ungoverned)
+    native_token_policy_available: str = "unknown"
 
     @property
     def total_tokens(self) -> int:
@@ -59,6 +67,10 @@ class Ledger:
             cumulative_tokens=self.total_tokens, latency_ms=round(call.latency_ms, 3),
             transport_retries=call.retries, tool_retry=tool_retry,
             http_status=call.http_status, enforced_by=call.enforced_by, error=call.error,
+            budget_tokens=self.budget_tokens, tokens_consumed=self.total_tokens,
+            budget_remaining=(max(0, self.budget_tokens - self.total_tokens)
+                              if self.budget_tokens else None),
+            blocked_by_budget=call.status == BLOCKED, enforcement_mode=self.enforcement_mode,
         )
         self.steps.append(rec)
         if (self.budget_tokens and self.alert_step is None
@@ -92,6 +104,13 @@ class Ledger:
             "latency": latency_stats([s.latency_ms for s in ok]),
             "latency_total_ms": sum(s.latency_ms for s in self.steps),
             "budget_tokens": self.budget_tokens,
+            "tokens_consumed": self.total_tokens,
+            "budget_remaining": (max(0, self.budget_tokens - self.total_tokens)
+                                 if self.budget_tokens else None),
+            "blocked_by_budget": blocked_rec is not None,
+            "http_status": blocked_rec.http_status if blocked_rec else None,
+            "enforcement_mode": self.enforcement_mode,
+            "native_token_policy_available": self.native_token_policy_available,
             "alert_threshold_step": self.alert_step,
             "threshold_reached": blocked_rec is not None,
             "blocked_at_step": self.blocked_step,

@@ -67,3 +67,26 @@ class CostSettings:
     max_tokens_safety: int = field(default_factory=lambda: _int("COST_LAB_MAX_TOKENS_SAFETY", 60000))
     transport_retries: int = field(default_factory=lambda: _int("COST_LAB_TRANSPORT_RETRIES", 2))
     timeout_s: float = field(default_factory=lambda: _float("COST_LAB_TIMEOUT_S", 60.0))
+
+    # Who enforces the governed budget:
+    #   native: Google Agent Gateway TokenBudgetPolicy (authoritative; HTTP 429 from the gateway)
+    #   lab:    in-workload LabBudgetController (Preview API unavailable); never "agent_gateway"
+    enforcement_mode: str = field(default_factory=lambda: os.getenv(
+        "COST_LAB_ENFORCEMENT_MODE", "native").strip().lower())
+    # Reporting only: result of check_token_policy_access.sh ("true" | "false" | "unknown")
+    native_token_policy_available: str = field(default_factory=lambda: os.getenv(
+        "COST_LAB_NATIVE_TOKEN_POLICY_AVAILABLE", "unknown").strip().lower())
+
+    def __post_init__(self) -> None:
+        if self.enforcement_mode not in ENFORCEMENT_MODES:
+            raise ValueError(f"COST_LAB_ENFORCEMENT_MODE={self.enforcement_mode!r} is invalid; "
+                             f"use one of {ENFORCEMENT_MODES}")
+        if self.native_token_policy_available not in ("true", "false", "unknown"):
+            raise ValueError("COST_LAB_NATIVE_TOKEN_POLICY_AVAILABLE must be true|false|unknown")
+
+    @property
+    def governed_enforcer(self) -> str:
+        return "agent_gateway" if self.enforcement_mode == "native" else "lab_budget_controller"
+
+
+ENFORCEMENT_MODES = ("native", "lab")

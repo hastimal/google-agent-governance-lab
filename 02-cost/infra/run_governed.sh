@@ -17,10 +17,16 @@ scenario="${1:-}"
 valid_scenario "$scenario" || die "usage: $(basename "$0") <$(echo "$SCENARIOS" | tr ' ' '|')>"
 TIMEOUT_S="${TIMEOUT_S:-1800}"
 
-log "Preflight"
-if [ "$scenario" != normal ] && [ "${ATTRIBUTION_CONFIRMED:-}" != yes ]; then
-  die "run 'normal' first and confirm usage is attributed to cost-lab-normal (not Default)
+log "Preflight (enforcement mode: $ENFORCEMENT_MODE)"
+validate_enforcement_mode
+if [ "$ENFORCEMENT_MODE" = native ]; then
+  # Google token-group attribution only exists with native token policies.
+  if [ "$scenario" != normal ] && [ "${ATTRIBUTION_CONFIRMED:-}" != yes ]; then
+    die "run 'normal' first and confirm usage is attributed to cost-lab-normal (not Default)
        in the gateway telemetry, then re-run with ATTRIBUTION_CONFIRMED=yes"
+  fi
+else
+  lab_mode_banner
 fi
 require_tools gcloud kubectl envsubst python3
 job_vars "$scenario"
@@ -71,26 +77,44 @@ summary="$("$INFRA_DIR/collect_results.sh" "$scenario" "$logfile")"
 ok "$summary"
 
 log "Final workflow status"
-python3 - "$summary" "$scenario" <<'PY'
+python3 - "$summary" "$scenario" "$ENFORCEMENT_MODE" <<'PY'
 import json, sys
-rep = json.load(open(sys.argv[1])); scenario = sys.argv[2]
+rep = json.load(open(sys.argv[1])); scenario, mode = sys.argv[2], sys.argv[3]
 run = next(r for r in rep["runs"] if r["mode"] == "governed")
-print(f"  scenario        : {run['scenario']}  (token_group={run.get('token_group')})")
+lab = mode == "lab"
+print(f"  enforcement     : {run.get('enforcement_mode')}"
+      f"  (native_token_policy_available={run.get('native_token_policy_available')})")
+if lab:
+    print(f"  scenario        : {run['scenario']}  (lab pool; no Google token-group attribution)")
+else:
+    print(f"  scenario        : {run['scenario']}  (token_group={run.get('token_group')})")
 print(f"  final_status    : {run['final_status'].upper()}  ({run['stop_reason']})")
 print(f"  requests        : {run['requests_allowed']} allowed / {run['requests_blocked']} blocked"
       f" / {run['requests_error']} error")
-print(f"  tokens          : {run['total_tokens']:,} (budget {run.get('budget_tokens')})")
-print(f"  blocked_at_step : {run['blocked_at_step']}  enforced_by={run['enforced_by']}")
-enforced = run["final_status"] == "blocked_by_budget" and run["enforced_by"] == "agent_gateway"
-if scenario == "normal":
-    verdict = ("OK: completed within budget. NOW confirm in gateway telemetry that usage is "
-               "attributed to cost-lab-normal (not Default) before running other scenarios."
-               if run["final_status"] == "completed" else
-               "UNEXPECTED: normal should complete within its pool.")
-elif enforced:
-    verdict = "BUDGET ENFORCED by Agent Gateway (HTTP 429 -> blocked_by_budget)."
+print(f"  tokens          : {run['tokens_consumed']:,} consumed / budget {run.get('budget_tokens')}"
+      f" / remaining {run.get('budget_remaining')}")
+print(f"  blocked         : {run['blocked_by_budget']}  step={run['blocked_at_step']}"
+      f"  http_status={run.get('http_status')}  enforced_by={run['enforced_by']}")
+blocked = run["final_status"] == "blocked_by_budget"
+if lab and run["enforced_by"] == "agent_gateway":
+    verdict = "INCONSISTENT: lab mode must never report agent_gateway enforcement."
+elif scenario == "normal":
+    if run["final_status"] != "completed":
+        verdict = "UNEXPECTED: normal should complete within its pool."
+    elif lab:
+        verdict = ("OK: completed within the LAB pool. Traffic used the Agent Gateway network "
+                   "path; there is no Google token-group attribution in lab mode.")
+    else:
+        verdict = ("OK: completed within budget. NOW confirm in gateway telemetry that usage is "
+                   "attributed to cost-lab-normal (not Default) before running other scenarios.")
+elif blocked and lab and run["enforced_by"] == "lab_budget_controller":
+    verdict = ("BUDGET ENFORCED by the LAB budget controller (synthetic 429) — NOT Google Agent "
+               "Gateway token policy.")
+elif blocked and not lab and run["enforced_by"] == "agent_gateway":
+    verdict = "BUDGET ENFORCED by Google Agent Gateway (HTTP 429 -> blocked_by_budget)."
 elif run["final_status"] == "runaway_capped":
-    verdict = "NOT GOVERNED: hit the lab safety cap without a gateway 429. Check egress/attribution."
+    verdict = ("NOT GOVERNED: hit the lab safety cap without a budget block." if not lab else
+               "NOT ENFORCED: lab safety cap hit before the lab pool was exhausted (check budget).")
 elif run["final_status"] == "error":
     verdict = "ERROR: not budget enforcement (check SWP allow rule / authorization / IAM)."
 else:

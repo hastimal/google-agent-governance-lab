@@ -21,6 +21,8 @@ STEP_FIELDS = [
     "mode", "scenario", "step", "status", "tool", "tool_status", "input_tokens",
     "output_tokens", "thinking_tokens", "step_tokens", "cumulative_tokens", "latency_ms",
     "transport_retries", "tool_retry", "http_status", "enforced_by", "error",
+    "enforcement_mode", "budget_tokens", "tokens_consumed", "budget_remaining",
+    "blocked_by_budget", "native_token_policy_available",
 ]
 
 
@@ -28,16 +30,31 @@ def effective_budget(scenario: Scenario, cfg: CostSettings) -> int:
     return cfg.budget_override or scenario.budget_tokens
 
 
+def enforcement_label(transport: Transport, cfg: CostSettings) -> str | None:
+    """native | lab | simulator for governed runs; None for ungoverned."""
+    from .transports.fake import SimulatedBudgetTransport
+
+    if not transport.governed:
+        return None
+    if isinstance(transport, SimulatedBudgetTransport):
+        return "simulator"
+    return cfg.enforcement_mode
+
+
 def run_one(scenario: Scenario, mode: str, transport: Transport, cfg: CostSettings,
             on_step: Callable | None = None) -> RunResult:
     b = cfg.base
     budget = effective_budget(scenario, cfg)
+    enf = enforcement_label(transport, cfg)
     ledger = Ledger(budget_tokens=budget if transport.governed else None,
                     alert_pct=cfg.alert_pct, price_in_per_m=b.price_generative_input,
-                    price_out_per_m=b.price_generative_output)
+                    price_out_per_m=b.price_generative_output, enforcement_mode=enf,
+                    native_token_policy_available=cfg.native_token_policy_available)
     agent = CostAgent(transport, ledger, cfg.max_steps, cfg.max_tokens_safety, on_step)
     result = agent.run(scenario, mode)
-    result.token_group = scenario.token_group if transport.governed else None
+    # Google token-group attribution only exists with native policies (or the simulator
+    # that models them). Lab mode never claims a Google token group.
+    result.token_group = scenario.token_group if enf in ("native", "simulator") else None
     return result
 
 
@@ -67,7 +84,9 @@ def run_matrix(scenarios: Sequence[Scenario], modes: Sequence[str], cfg: CostSet
         "experiment": "02-cost",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "dry_run": dry_run,
-        "budget_enforcement": "simulator" if dry_run else "agent_gateway",
+        "budget_enforcement": ("simulator" if dry_run else cfg.governed_enforcer),
+        "enforcement_mode": "simulator" if dry_run else cfg.enforcement_mode,
+        "native_token_policy_available": cfg.native_token_policy_available,
         "environment": {
             "python": platform.python_version(),
             "model": cfg.model,
@@ -125,6 +144,7 @@ def _write_steps(d: Path, runs: list[RunResult]) -> None:
         w.writeheader()
         for r in runs:
             for s in r.ledger.steps:
-                row = {"mode": r.mode, "scenario": r.scenario, **s.to_dict()}
+                row = {"mode": r.mode, "scenario": r.scenario, **s.to_dict(),
+                       "native_token_policy_available": r.ledger.native_token_policy_available}
                 w.writerow({k: row.get(k) for k in STEP_FIELDS})
                 jf.write(json.dumps(row) + "\n")

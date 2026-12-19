@@ -11,6 +11,7 @@ metadata:
     lab: cost-lab
     app: cost-lab-benchmark
     cost-lab/scenario: ${COST_LAB_SCENARIO_LABEL}
+    cost-lab/enforcement: ${ENFORCEMENT_MODE}
 spec:
   backoffLimit: 0                 # never retry: a retry would re-spend the token pool
   activeDeadlineSeconds: 1800
@@ -40,6 +41,11 @@ spec:
               value: "${COST_LAB_SCENARIO}"
             - name: COST_LAB_GATEWAY_MODE
               value: "regional_endpoint"
+            # native = Agent Gateway token policies enforce; lab = in-workload controller
+            - name: COST_LAB_ENFORCEMENT_MODE
+              value: "${ENFORCEMENT_MODE}"
+            - name: COST_LAB_NATIVE_TOKEN_POLICY_AVAILABLE
+              value: "${NATIVE_TOKEN_POLICY_AVAILABLE}"
             - name: COST_LAB_GATEWAY_REGION
               value: "${REGION}"
             - name: GOOGLE_CLOUD_PROJECT
