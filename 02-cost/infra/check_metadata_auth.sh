@@ -36,7 +36,7 @@ gcloud container clusters get-credentials "$CLUSTER_NAME" --region="$REGION" \
 mkdir -p "$BUILD_DIR"
 manifest="$BUILD_DIR/metadata_smoke_deployment.yaml"
 render "$MANIFEST_DIR/metadata_smoke_deployment.yaml" "$manifest"
-probs="$(check_agent_identity_annotations "$manifest" pod_template)"
+probs="$(check_agent_identity_annotations "$manifest" pod_template true)"
 [ -z "$probs" ] || die "smoke Deployment is missing Agent Identity annotations: $probs"
 
 cleanup() {

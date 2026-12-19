@@ -77,7 +77,7 @@ def test_applies_agent_identity_deployment(tmp_path):
     assert d["kind"] == "Deployment" and d["metadata"]["labels"]["registry.gke.io/functional-type"] == "AGENT"
     ann = d["spec"]["template"]["metadata"]["annotations"]
     assert ann["iam.gke.io/identity"] == "spiffe://agents.global.proj-160827117460.system.id.goog/*"
-    assert ann["iam.gke.io/inject-podcertificates"] == "true"
+    assert "iam.gke.io/inject-podcertificates" not in ann
 
 
 def test_results_collected_into_results_structure(tmp_path):

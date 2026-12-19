@@ -169,9 +169,15 @@ was_created_by_lab() { grep -qxF "$1" "$STATE_FILE" 2>/dev/null; }
 render() {
   mkdir -p "$(dirname "$2")"
   VERTEX_ENDPOINT_HOST="$(vertex_endpoint_host)"
+  if [ "$ENABLE_RUNTIME_BOUND_TOKEN" = true ]; then
+    INJECT_PODCERTS_YAML=$'\n        iam.gke.io/inject-podcertificates: "true"'
+  else
+    INJECT_PODCERTS_YAML=""
+  fi
   export PROJECT_ID REGION NETWORK SUBNET CLUSTER_NAME SWP_NAME SWP_POLICY_NAME SWP_ADDRESS \
     SWP_CA_POOL SWP_ROOT_CA SWP_CERT_NAME TRUST_CONFIG_NAME SERVER_TLS_POLICY_NAME \
     TLS_INSPECTION_POLICY_NAME AUTHZ_POLICY_NAME VERTEX_ENDPOINT_HOST ENABLE_RUNTIME_BOUND_TOKEN \
+    INJECT_PODCERTS_YAML \
     GATEWAY_NAME K8S_NAMESPACE K8S_SA SWP_BACKEND_NAME EGRESS_POLICY_NAME EXCLUDE_CIDRS_YAML \
     AGENT_GATEWAY_PROTOCOLS_YAML IMAGE \
     COST_LAB_MODEL COST_LAB_THINKING_LEVEL ENFORCEMENT_MODE NATIVE_TOKEN_POLICY_AVAILABLE \
@@ -180,6 +186,7 @@ render() {
 ${SWP_POLICY_NAME} ${SWP_ADDRESS} ${SWP_CA_POOL} ${SWP_ROOT_CA} ${SWP_CERT_NAME} \
 ${TRUST_CONFIG_NAME} ${SERVER_TLS_POLICY_NAME} ${TLS_INSPECTION_POLICY_NAME} \
 ${AUTHZ_POLICY_NAME} ${VERTEX_ENDPOINT_HOST} ${ENABLE_RUNTIME_BOUND_TOKEN} \
+${INJECT_PODCERTS_YAML} \
 ${GATEWAY_NAME} ${K8S_NAMESPACE} ${K8S_SA} \
 ${SWP_BACKEND_NAME} ${EGRESS_POLICY_NAME} ${EXCLUDE_CIDRS_YAML} ${AGENT_GATEWAY_PROTOCOLS_YAML} \
 ${IMAGE} ${COST_LAB_MODEL} \
@@ -592,23 +599,28 @@ expected_agent_identity() {
   echo "spiffe://agents.global.proj-${PROJECT_NUMBER}.system.id.goog/*"
 }
 
-# check_agent_identity_annotations <rendered manifest> <yaml path to annotations>:
+# check_agent_identity_annotations <rendered manifest> <yaml path to annotations> [require_podcerts=auto]:
 # prints one problem per line (empty = OK). Path: "pod_template" (Deployment) or "pod" (Pod).
-# Also asserts the legacy Istio sidecar annotation is NOT present on GKE Ambient workloads.
+# require_podcerts: "true" (must be present), "false" (must be absent), or default "auto"
+# (follows ENABLE_RUNTIME_BOUND_TOKEN). Also asserts the legacy Istio sidecar annotation is absent.
 check_agent_identity_annotations() {
-  "$LAB_PYTHON" - "$1" "$2" "$(expected_agent_identity)" "$ISTIO_SIDECAR_EXCL_ANN" <<'PY'
+  local req_certs="${3:-$ENABLE_RUNTIME_BOUND_TOKEN}"
+  "$LAB_PYTHON" - "$1" "$2" "$(expected_agent_identity)" "$ISTIO_SIDECAR_EXCL_ANN" "$req_certs" <<'PY'
 import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
-where, ident, dead_ann = sys.argv[2], sys.argv[3], sys.argv[4]
+where, ident, dead_ann, req_certs = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 meta = doc["spec"]["template"]["metadata"] if where == "pod_template" else doc["metadata"]
 ann = meta.get("annotations") or {}
 want = {"iam.gke.io/spiffe-identity-type": "agent-identity",
-        "iam.gke.io/identity": ident,
-        "iam.gke.io/inject-podcertificates": "true"}
+        "iam.gke.io/identity": ident}
+if req_certs == "true":
+    want["iam.gke.io/inject-podcertificates"] = "true"
 for k, v in want.items():
     got = ann.get(k)
     if got != v:
         print(f"annotation {k}={got!r}, expected {v!r}")
+if req_certs == "false" and "iam.gke.io/inject-podcertificates" in ann:
+    print("annotation iam.gke.io/inject-podcertificates must be omitted in unbound-token mode (Path B)")
 if dead_ann in ann:
     print(f"dead Istio sidecar annotation {dead_ann} present (not used by GKE Ambient)")
 PY

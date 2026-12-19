@@ -53,12 +53,21 @@ def test_runner_deployment_rendering(tmp_path):
 
 
 def test_runner_agent_identity_annotations(tmp_path):
+    # Path B (default, unbound-token): no inject-podcertificates
     d = yaml.safe_load(_render(tmp_path, "manifests/runner_deployment.yaml").read_text())
     ann = d["spec"]["template"]["metadata"]["annotations"]
     assert ann["iam.gke.io/spiffe-identity-type"] == "agent-identity"
     assert ann["iam.gke.io/identity"] == IDENT
-    assert ann["iam.gke.io/inject-podcertificates"] == "true"
+    assert "iam.gke.io/inject-podcertificates" not in ann
     assert "annotations" not in d["metadata"] or "iam.gke.io/identity" not in d["metadata"]["annotations"]
+
+    # Path A (bound-token): inject-podcertificates enabled
+    d_bound = yaml.safe_load(_render(tmp_path, "manifests/runner_deployment.yaml", "bound.yaml",
+                                     COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN="true").read_text())
+    ann_b = d_bound["spec"]["template"]["metadata"]["annotations"]
+    assert ann_b["iam.gke.io/spiffe-identity-type"] == "agent-identity"
+    assert ann_b["iam.gke.io/identity"] == IDENT
+    assert ann_b["iam.gke.io/inject-podcertificates"] == "true"
 
 
 def test_no_job_manifests_remain():
@@ -90,12 +99,25 @@ def test_check_runner_deployment_ok_and_failures(tmp_path):
 
 
 def test_check_annotations_detects_missing(tmp_path):
-    f = _render(tmp_path, "manifests/runner_deployment.yaml")
-    assert _bash(f"check_agent_identity_annotations {f} pod_template", tmp_path).stdout.strip() == ""
+    # Path B rejects inject-podcertificates when present
+    f_b = _render(tmp_path, "manifests/runner_deployment.yaml", "path_b.yaml")
+    assert _bash(f"check_agent_identity_annotations {f_b} pod_template", tmp_path).stdout.strip() == ""
+    doc_b = yaml.safe_load(f_b.read_text())
+    doc_b["spec"]["template"]["metadata"]["annotations"]["iam.gke.io/inject-podcertificates"] = "true"
+    f_b.write_text(yaml.safe_dump(doc_b))
+    out_b = _bash(f"check_agent_identity_annotations {f_b} pod_template", tmp_path).stdout
+    assert "must be omitted" in out_b
+
+    # Path A requires inject-podcertificates
+    f = _render(tmp_path, "manifests/runner_deployment.yaml", "path_a.yaml",
+                COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN="true")
+    assert _bash(f"check_agent_identity_annotations {f} pod_template", tmp_path,
+                 COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN="true").stdout.strip() == ""
     doc = yaml.safe_load(f.read_text())
     del doc["spec"]["template"]["metadata"]["annotations"]["iam.gke.io/inject-podcertificates"]
     f.write_text(yaml.safe_dump(doc))
-    out = _bash(f"check_agent_identity_annotations {f} pod_template", tmp_path).stdout
+    out = _bash(f"check_agent_identity_annotations {f} pod_template", tmp_path,
+                COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN="true").stdout
     assert "inject-podcertificates" in out
 
 

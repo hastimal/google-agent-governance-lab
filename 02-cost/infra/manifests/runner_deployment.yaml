@@ -32,13 +32,15 @@ spec:
         lab: cost-lab
         app: cost-lab-runner
       annotations:
-        # Agent Identity (required for governed Agent Gateway egress). The workload calls
-        # Google Cloud APIs directly with metadata-server tokens, so pod certificates are injected.
+        # Agent Identity (required for governed Agent Gateway egress).
+        # Path B (default, GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=false): unbound-token path;
+        #   iam.gke.io/inject-podcertificates is omitted.
+        # Path A (GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=true): bound-token path;
+        #   iam.gke.io/inject-podcertificates: "true" is injected.
         # Note: Istio sidecar annotations (traffic.sidecar.istio.io/*) are NOT used by GKE Ambient
         # and are intentionally omitted.
         iam.gke.io/spiffe-identity-type: "agent-identity"
-        iam.gke.io/identity: "spiffe://agents.global.proj-${PROJECT_NUMBER}.system.id.goog/*"
-        iam.gke.io/inject-podcertificates: "true"
+        iam.gke.io/identity: "spiffe://agents.global.proj-${PROJECT_NUMBER}.system.id.goog/*"${INJECT_PODCERTS_YAML}
     spec:
       serviceAccountName: ${K8S_SA}
       securityContext:

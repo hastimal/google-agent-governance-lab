@@ -210,7 +210,11 @@ else
 fi
 probs="$(check_agent_identity_annotations "$dep" pod_template)"
 if [ -z "$probs" ]; then
-  pass "runner pod template has Agent Identity annotations ($(expected_agent_identity), inject-podcertificates=true)"
+  if [ "$ENABLE_RUNTIME_BOUND_TOKEN" = true ]; then
+    pass "runner pod template has Agent Identity annotations ($(expected_agent_identity), inject-podcertificates=true [Path A bound-token])"
+  else
+    pass "runner pod template has Agent Identity annotations ($(expected_agent_identity), inject-podcertificates omitted [Path B unbound-token])"
+  fi
 else
   while IFS= read -r l; do [ -n "$l" ] && fail "runner Agent Identity: $l"; done <<< "$probs"
 fi
