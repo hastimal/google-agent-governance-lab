@@ -60,7 +60,7 @@ flowchart LR
 | `NODE_ZONE` / `MACHINE_TYPE` / `NUM_NODES` | `us-central1-a` / `e2-standard-2` / `1` | small, single-zone, to avoid quota issues |
 | `DISK_TYPE` / `DISK_SIZE_GB` | `pd-standard` / `50` | node boot disk |
 | `RECREATE_CLUSTER` / `REPLACE_WRONG_GATEWAY` | — | `yes` lets setup replace incompatible resources (see above) |
-| `AGENT_GATEWAY_PROTOCOLS` | `REST` | space-separated. Gemini is a REST call, so the lab doesn't depend on MCP (the API also supports gRPC and MCP) |
+| `AGENT_GATEWAY_PROTOCOLS` | `MCP` | value of the gateway resource's `protocols` field. Checked against the **installed gcloud schema** before anything is created (see below) |
 | `AR_REPO` / `IMAGE_NAME` / `IMAGE_TAG` | `cost-lab` / `cost-lab` / git short SHA | Artifact Registry image |
 | `BUILDER` | `cloudbuild` | or `docker` |
 | `COST_LAB_MODEL` / `COST_LAB_THINKING_LEVEL` | `gemini-3.8-flash` / `LOW` | passed to the Job |
@@ -117,7 +117,7 @@ When you're done: `CONFIRM_TEARDOWN=yes ./teardown_gateway.sh`
    All other egress stays denied.
 5. **Secure Web Proxy** `SWP_NAME` (`SECURE_WEB_GATEWAY`, explicit routing, port 443).
 6. **Self-managed Agent Gateway** `GATEWAY_NAME` with `selfManaged.resourceUris` pointing at
-   the SWP. The script refuses to continue if a **googleManaged** gateway already uses that
+   the SWP and `protocols: [MCP]` (see [About the `protocols` field](#about-the-protocols-field)). The script refuses to continue if a **googleManaged** gateway already uses that
    name, because token policies need a self-managed gateway.
 7. **TokenAggregationPolicy** from `../policies/token_aggregation_policy.yaml`. It must exist
    before the budget policy.
@@ -151,6 +151,24 @@ recorded in `infra/.state/created.txt`. Both directories are git-ignored.
 
 **On failure:** the script stops at the failing step and prints the line number. Fix the cause
 and re-run; completed steps are skipped.
+
+## About the `protocols` field
+- **Platform level:** Agent Gateway governs more than MCP, including general HTTP(S)/REST and
+  gRPC agent traffic.
+- **Resource schema:** the **self-managed `AgentGateway` resource schema** that this lab imports
+  (`gcloud beta network-services agent-gateways import`) currently accepts only `MCP` and
+  `PROTOCOL_UNSPECIFIED` in `protocols`. `REST` is rejected. The field is also marked
+  *Deprecated* in the v1beta1 schema. The lab therefore uses `protocols: [MCP]`.
+- **What it doesn't mean:** the cost-lab workload is **not** an MCP client. Its Gemini calls are
+  ordinary HTTPS REST requests to `<REGION>-aiplatform.googleapis.com`. They are governed
+  because they leave the pod through ambient egress → Secure Web Proxy → this gateway, not
+  because of the `protocols` value.
+- **Preflight validation:** before any gcloud mutation, `setup_gateway.sh` reads the allowed
+  values from the installed gcloud schema
+  (`<sdk_root>/lib/googlecloudsdk/schemas/networkservices/v1beta1/AgentGateway.yaml`) and fails
+  fast if `AGENT_GATEWAY_PROTOCOLS` contains anything else. If that file can't be found, it
+  falls back to `MCP PROTOCOL_UNSPECIFIED`. A future gcloud that adds values is picked up
+  automatically. `GCLOUD_SDK_ROOT` overrides the SDK location.
 
 ## Teardown safety
 - Without `CONFIRM_TEARDOWN=yes` the script refuses to run.

@@ -148,6 +148,13 @@ The governed benchmark runs as a Kubernetes Job (`infra/cost_lab_job.yaml`) in n
 (ADC), has no API keys, and uses `COST_LAB_GATEWAY_MODE=regional_endpoint`. Only
 `blocked_by_budget` with `enforced_by=agent_gateway` (HTTP 429) counts as budget enforcement.
 
+> [!NOTE]
+> The gateway manifest uses `protocols: [MCP]` because the current self-managed Agent Gateway
+> resource schema accepts only `MCP`/`PROTOCOL_UNSPECIFIED` there. Agent Gateway governs
+> HTTP/gRPC traffic at the platform level, and the cost-lab workload is **not** an MCP client:
+> its Gemini calls are plain REST
+> ([details](infra/README.md#about-the-protocols-field)).
+
 **Governed path the scripts build:** GKE agent pod (ambient namespace `cost-lab`) → ambient
 egress (`GCPEgressPolicy`) → `GCPBackend` → Secure Web Proxy → self-managed Agent Gateway →
 token policies → Gemini.

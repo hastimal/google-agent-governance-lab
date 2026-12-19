@@ -1,8 +1,12 @@
 # SELF-MANAGED Agent Gateway backed by the Secure Web Proxy above.
 # Token management policies require selfManaged (a googleManaged gateway is NOT supported).
 # Rendered by setup_gateway.sh; imported with `gcloud beta network-services agent-gateways import`.
-# protocols come from AGENT_GATEWAY_PROTOCOLS (default REST): the governed Gemini path is a
-# REST call to the regional aiplatform endpoint and does not depend on MCP.
+#
+# protocols: comes from AGENT_GATEWAY_PROTOCOLS (default MCP). The current AgentGateway
+# resource schema accepts only MCP / PROTOCOL_UNSPECIFIED (setup validates against the
+# installed gcloud schema). This value does NOT mean the cost-lab workload is an MCP client:
+# its Gemini calls are plain HTTPS REST to the regional aiplatform endpoint, routed via
+# ambient egress -> Secure Web Proxy -> this gateway.
 name: ${GATEWAY_NAME}
 protocols:
 ${AGENT_GATEWAY_PROTOCOLS_YAML}

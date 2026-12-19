@@ -41,8 +41,12 @@ MACHINE_TYPE="${MACHINE_TYPE:-e2-standard-2}"
 NUM_NODES="${NUM_NODES:-1}"
 DISK_TYPE="${DISK_TYPE:-pd-standard}"
 DISK_SIZE_GB="${DISK_SIZE_GB:-50}"
-# Agent Gateway protocols (space-separated). Gemini traffic is REST; MCP not required.
-AGENT_GATEWAY_PROTOCOLS="${AGENT_GATEWAY_PROTOCOLS:-REST}"
+# Agent Gateway `protocols` field (space-separated). The self-managed AgentGateway resource
+# schema used here (gcloud beta network-services agent-gateways import) currently accepts only
+# MCP / PROTOCOL_UNSPECIFIED. This is a resource-schema value, NOT a statement that the
+# cost-lab workload speaks MCP: its Gemini calls are ordinary HTTPS REST.
+AGENT_GATEWAY_PROTOCOLS="${AGENT_GATEWAY_PROTOCOLS:-MCP}"
+FALLBACK_GATEWAY_PROTOCOLS="MCP PROTOCOL_UNSPECIFIED"
 
 # Container image / Job
 AR_REPO="${AR_REPO:-cost-lab}"
@@ -123,6 +127,68 @@ ${SWP_POLICY_NAME} ${SWP_ADDRESS} ${GATEWAY_NAME} ${K8S_NAMESPACE} ${K8S_SA} \
 ${SWP_BACKEND_NAME} ${EGRESS_POLICY_NAME} ${EXCLUDE_CIDRS_YAML} ${AGENT_GATEWAY_PROTOCOLS_YAML} \
 ${JOB_NAME} ${IMAGE} ${COST_LAB_SCENARIO} ${COST_LAB_SCENARIO_LABEL} ${COST_LAB_MODEL} \
 ${COST_LAB_THINKING_LEVEL}' < "$1" > "$2"
+}
+
+# ---- Agent Gateway protocol schema ---------------------------------------------------------
+# gateway_schema_file: the installed gcloud's AgentGateway schema (v1beta1, as used by import)
+gateway_schema_file() {
+  local root f
+  root="${GCLOUD_SDK_ROOT:-$(gcloud info --format='value(installation.sdk_root)' 2>/dev/null || true)}"
+  for f in "$root/lib/googlecloudsdk/schemas/networkservices/v1beta1/AgentGateway.yaml" \
+           "$root/lib/googlecloudsdk/schemas/networkservices/v1/AgentGateway.yaml"; do
+    [ -f "$f" ] && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
+# protocols_from_schema <file>: enum values of the top-level `protocols` property
+protocols_from_schema() {
+  awk '
+    /^  protocols:/            { inp = 1; next }
+    inp && /^  [A-Za-z]/       { exit }             # next top-level property
+    inp && /^ +enum:/          { ine = 1; next }
+    inp && ine && /^ +- /      { sub(/^ +- /, ""); gsub(/["\047]/, ""); printf "%s ", $0; next }
+    inp && ine                 { ine = 0 }
+  ' "$1" | sed 's/ $//'
+}
+
+# load_supported_gateway_protocols: sets SUPPORTED_GATEWAY_PROTOCOLS from the installed gcloud
+# schema, else the known-good fallback; GATEWAY_PROTOCOLS_SOURCE says which (no subshell).
+load_supported_gateway_protocols() {
+  local f="" vals=""
+  if f="$(gateway_schema_file)"; then vals="$(protocols_from_schema "$f")"; fi
+  if [ -n "$vals" ]; then
+    SUPPORTED_GATEWAY_PROTOCOLS="$vals"; GATEWAY_PROTOCOLS_SOURCE="gcloud schema ${f#*schemas/}"
+  else
+    SUPPORTED_GATEWAY_PROTOCOLS="$FALLBACK_GATEWAY_PROTOCOLS"
+    GATEWAY_PROTOCOLS_SOURCE="built-in fallback (gcloud schema not found)"
+  fi
+}
+
+# validate_gateway_protocols: fail BEFORE any gcloud mutation if a value is unsupported
+validate_gateway_protocols() {
+  local allowed p
+  [ -n "$AGENT_GATEWAY_PROTOCOLS" ] || die "AGENT_GATEWAY_PROTOCOLS is empty (use MCP)"
+  load_supported_gateway_protocols; allowed="$SUPPORTED_GATEWAY_PROTOCOLS"
+  for p in $AGENT_GATEWAY_PROTOCOLS; do
+    case " $allowed " in
+      *" $p "*) ;;
+      *) die "AGENT_GATEWAY_PROTOCOLS value '$p' is not accepted by the self-managed Agent \
+Gateway schema. Allowed: $allowed (source: $GATEWAY_PROTOCOLS_SOURCE). Note: this \
+field does not describe the workload's traffic; Gemini REST calls work with MCP here.";;
+    esac
+  done
+  ok "Agent Gateway protocols '$AGENT_GATEWAY_PROTOCOLS' allowed by $GATEWAY_PROTOCOLS_SOURCE"
+}
+
+# render_protocols: AGENT_GATEWAY_PROTOCOLS -> YAML list items for agent_gateway.yaml
+render_protocols() {
+  local p
+  AGENT_GATEWAY_PROTOCOLS_YAML=""
+  for p in $AGENT_GATEWAY_PROTOCOLS; do
+    AGENT_GATEWAY_PROTOCOLS_YAML="${AGENT_GATEWAY_PROTOCOLS_YAML:+$AGENT_GATEWAY_PROTOCOLS_YAML
+}  - $p"
+  done
 }
 
 # ---- GKE / runtime helpers ----------------------------------------------------------------

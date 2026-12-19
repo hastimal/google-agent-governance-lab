@@ -18,6 +18,7 @@ trap 'on_error $LINENO' ERR
 log "0. Preflight"
 require_tools gcloud kubectl envsubst sed
 require_config
+validate_gateway_protocols      # before ANY gcloud mutation
 print_config
 if [ "${ASSUME_YES:-}" != "yes" ]; then
   printf 'This creates billable resources (GKE, Secure Web Proxy). Continue? [y/N] '
@@ -107,13 +108,6 @@ else
 fi
 
 log "6. Self-managed Agent Gateway"
-render_protocols() {
-  AGENT_GATEWAY_PROTOCOLS_YAML=""
-  for p in $AGENT_GATEWAY_PROTOCOLS; do
-    AGENT_GATEWAY_PROTOCOLS_YAML="${AGENT_GATEWAY_PROTOCOLS_YAML:+$AGENT_GATEWAY_PROTOCOLS_YAML
-}  - $p"
-  done
-}
 render_protocols
 render "$MANIFEST_DIR/agent_gateway.yaml" "$BUILD_DIR/agent_gateway.yaml"
 import_gateway() {
