@@ -1,0 +1,55 @@
+python3 - <<'PY'
+import json, glob, os
+
+rows = []
+
+for path in sorted(glob.glob("../results/*_gke-*/summary.json")):
+    with open(path) as f:
+        d = json.load(f)
+
+    run = d["runs"][0]
+    rows.append({
+        "scenario": run["scenario"],
+        "status": run["final_status"],
+        "steps": run["agent_steps"],
+        "allowed": run["requests_allowed"],
+        "blocked": run["requests_blocked"],
+        "tokens": run["total_tokens"],
+        "budget": run["budget_tokens"],
+        "p50_ms": int(run["latency"]["p50_ms"] or 0),
+        "enforced_by": run["enforced_by"] or "-",
+        "path": path,
+    })
+
+# keep latest result per scenario
+latest = {}
+for r in rows:
+    latest[r["scenario"]] = r
+
+order = ["normal", "repetitive", "retry_loop", "runaway"]
+rows = [latest[s] for s in order if s in latest]
+
+print()
+print("LIVE GOVERNED BENCHMARK — GEMINI 3.8 FLASH")
+print("Agent Gateway networking | LAB budget controller")
+print()
+
+print(f'{"Scenario":<13} {"Status":<22} {"Steps":>5} {"Allow":>5} {"Block":>5} {"Tokens":>8} {"Budget":>8} {"p50 ms":>8} {"Enforced By":<22}')
+print("-" * 108)
+
+for r in rows:
+    print(
+        f'{r["scenario"]:<13} '
+        f'{r["status"]:<22} '
+        f'{r["steps"]:>5} '
+        f'{r["allowed"]:>5} '
+        f'{r["blocked"]:>5} '
+        f'{r["tokens"]:>8,} '
+        f'{r["budget"]:>8,} '
+        f'{r["p50_ms"]:>8,} '
+        f'{r["enforced_by"]:<22}'
+    )
+
+print()
+print("LAB enforcement only — not Google TokenBudgetPolicy")
+PY
