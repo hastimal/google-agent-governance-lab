@@ -17,9 +17,13 @@ flowchart LR
 > [!WARNING]
 > - **Billable resources.** These scripts create a small GKE Standard cluster (1 × e2-standard-2) and a Secure Web Proxy.
 >   Tear them down when you're done.
-> - **Preview APIs.** Agent Gateway (`gcloud beta`) and token management (`gcloud alpha`) are in
->   Preview, and the scripts have **not yet been run end to end** against a real project.
->   Review the manifests before the first run.
+> - **Known Platform Blocker.** Infrastructure setup, Agent Identity injection, SPIFFE credential
+>   material, and Ambient egress configuration all **PASS** on a real GKE `1.37.3-gke.1094000`
+>   Rapid cluster, while governed Gemini execution is **BLOCKED** by a reproducible GKE Ambient
+>   metadata-server connection reset (`169.254.169.254` returns `Connection reset by peer` /
+>   `HTTP 000` only for Ambient-enrolled workloads). Native Google token-management policies also
+>   remain unavailable (`NOT_FOUND: Method not found`) in this project. See
+>   [Known Platform Blocker](#known-platform-blocker) below.
 
 | Script | What it does |
 |---|---|
@@ -219,20 +223,20 @@ iam.gke.io/identity: "spiffe://agents.global.proj-<PROJECT_NUMBER>.system.id.goo
 iam.gke.io/inject-podcertificates: "true"
 ```
 
-- **Why Agent Identity:** Agent Gateway governs agent traffic by workload identity. Without
-  an Agent Identity, ambient-enrolled Pods in this lab could not even reach the GKE metadata
-  server: requests to `169.254.169.254` were reset. The same request worked from a Pod
-  outside the ambient namespace, and the cluster's Workload Identity configuration and the
-  metadata server were both healthy.
+- **Why Agent Identity:** Agent Gateway governs agent traffic by workload identity, so outbound
+  governed workloads must carry a SPIFFE Agent Identity.
 - **Why `inject-podcertificates: "true"`:** the cost-lab workload calls Google Cloud APIs
   (Gemini on `aiplatform.googleapis.com`) **directly**, using metadata-server tokens through
-  ADC. In that case the docs require pod certificates to be injected.
+  ADC. In that case Google's docs require pod certificates to be injected.
 - **Project number:** `<PROJECT_NUMBER>` is resolved at runtime with
   `gcloud projects describe` (or `PROJECT_NUMBER=`) and is never hard-coded. Setup, verify and
   `run_governed.sh` stop early if it can't be resolved.
-- **Metadata bypass on its own was not enough:** `169.254.169.254/32` is excluded in the
-  `GCPEgressPolicy`, and the pod annotation `traffic.sidecar.istio.io/excludeOutboundIPRanges`
-  is kept for now, but neither fixed the reset by itself. Agent Identity is the actual fix.
+- **Current Ambient metadata blocker:** `169.254.169.254/32` is excluded in `GCPEgressPolicy`
+  (and `traffic.sidecar.istio.io/excludeOutboundIPRanges` is kept on the pod template), and
+  Agent Identity + SPIFFE credential injection passes validation, yet direct requests to
+  `169.254.169.254` from Ambient-enrolled Pods still fail with `Connection reset by peer`
+  (`HTTP 000`)—even when `GCPEgressPolicy` is temporarily deleted. See
+  [Known Platform Blocker](#known-platform-blocker).
 - **Verification:** `verify_gateway.sh` checks that all three annotations are rendered into the
   runner Deployment's pod template with the expected SPIFFE identity.
 - **Trust domain:** the project has no organization parent, so the trust domain is
@@ -441,6 +445,41 @@ Results: `02-cost/results/<UTC>_gke-<scenario>/` contains `summary.json`, `steps
 
 Templates use `${VAR}` placeholders. Only the lab's variables are substituted; the rest of your
 environment is never expanded into them.
+
+## Known Platform Blocker
+
+Live cluster isolation verified the infrastructure and narrowed the remaining failure to a
+platform-level interaction between GKE Ambient Networking and GKE Metadata Server:
+
+- **Infrastructure setup:** PASS
+- **Agent Identity injection:** PASS
+- **SPIFFE credential material:** PASS (`x509.credential-bundle.private-key.pem` and trust bundle valid)
+- **Ambient egress configuration:** PASS (`cost-lab-egress` → `cost-lab-swp-backend` → `cost-lab-swp` → `cost-governance-gateway` restored and verified)
+- **Governed Gemini execution:** BLOCKED
+- **Root symptom:** GKE metadata-server (`169.254.169.254`) connection reset (`curl: (56) Recv failure: Connection reset by peer`, `HTTP 000`) **only** for Ambient-enrolled workloads (`cost-lab` namespace).
+- **Non-Ambient control:** Pod outside the Ambient namespace receives **HTTP 200** from `http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token`.
+- **Ambient minimal reproduction:** Minimal Deployment in `cost-lab` with the documented Agent Identity annotations receives **HTTP 000 / connection reset**.
+- **`GCPEgressPolicy` isolation:** Temporarily deleting `GCPEgressPolicy` (`cost-lab-egress`) did **not** change the behavior, proving the failure is not caused by `GCPEgressPolicy`, `GCPBackend`, Secure Web Proxy, Agent Gateway, the Python application, or Job vs Deployment workload shape. (`cost-lab-egress` and the full Ambient egress chain were restored.)
+- **Token policy API:** Native Google Token Management Preview API remains unavailable in this project (`NOT_FOUND: Method not found`).
+- **Lab enforcement & credentials:** `COST_LAB_ENFORCEMENT_MODE=lab` remains application-side (`enforced_by=lab_budget_controller`) and must never be described as Google Agent Gateway token-policy enforcement. Static credentials or API keys are intentionally not used to bypass Agent Identity.
+
+### Support Reproduction
+
+- **Cluster:** GKE `1.37.3-gke.1094000`, `Rapid` channel (`us-central1`)
+- **Features:** Dataplane V2 enabled, Ambient Networking enabled, Workload Identity enabled
+- **Auth client:** `google-auth 2.63.7`
+- **Project number:** `160827117460` (no organization parent → project-level trust domain)
+- **Trust domain:** `agents.global.proj-160827117460.system.id.goog`
+- **Minimal Deployment Pod annotations (in Ambient namespace `networking.gke.io/dataplane-mode=ambient`):**
+  ```yaml
+  iam.gke.io/spiffe-identity-type: "agent-identity"
+  iam.gke.io/identity: "spiffe://agents.global.proj-160827117460.system.id.goog/*"
+  iam.gke.io/inject-podcertificates: "true"
+  ```
+- **Working non-Ambient control:**
+  `curl -sS -o /dev/null -w "HTTP %{http_code}\n" -H "Metadata-Flavor: Google" http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token` → `HTTP 200`
+- **Failing Ambient metadata request (with or without `GCPEgressPolicy`):**
+  same `curl` command inside the Ambient namespace → `curl: (56) Recv failure: Connection reset by peer` (`HTTP 000`)
 
 ## Manual reference (troubleshooting only)
 ```bash
