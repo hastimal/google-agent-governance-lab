@@ -88,7 +88,7 @@ ok "cluster compatible: version >= $MIN_GKE_VERSION, $RELEASE_CHANNEL, Dataplane
 log "4. Secure Web Proxy policy + allow rule"
 render "$MANIFEST_DIR/swp_policy.yaml" "$BUILD_DIR/swp_policy.yaml"
 render "$MANIFEST_DIR/swp_rule_allow_gemini.yaml" "$BUILD_DIR/swp_rule.yaml"
-if exists network-security gateway-security-policies describe "$SWP_POLICY_NAME" --location="$REGION"; then
+if swp_policy_exists; then   # list + exact name (this gcloud has no `describe` here)
   skip "SWP policy $SWP_POLICY_NAME"
 else
   gcloud network-security gateway-security-policies import "$SWP_POLICY_NAME" \
@@ -125,7 +125,8 @@ if exists beta network-services agent-gateways describe "$GATEWAY_NAME" --locati
   gw_problem=""
   if printf '%s' "$gw_json" | grep -q '"googleManaged"'; then
     gw_problem="it is googleManaged (token policies need selfManaged)"
-  elif ! printf '%s' "$gw_json" | grep -q "locations/${REGION}/gateways/${SWP_NAME}"; then
+  elif ! { printf '%s' "$gw_json" > "$BUILD_DIR/agent_gateway_current.json" \
+           && gateway_backed_by_swp "$BUILD_DIR/agent_gateway_current.json" >/dev/null; }; then
     gw_problem="it is not backed by Secure Web Proxy $SWP_NAME"
   fi
   if [ -z "$gw_problem" ]; then

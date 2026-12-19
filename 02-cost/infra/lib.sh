@@ -454,3 +454,33 @@ verify_token_policies() {
     else fail "budget pool $pool missing"; fi
   done
 }
+
+# ---- Secure Web Proxy policy/rule (installed gcloud: import/export/list/delete only) ------
+# swp_policy_exists: exact-name match from `list` (no `describe` on this CLI surface)
+swp_policy_exists() {
+  local n
+  for n in $(gcloud network-security gateway-security-policies list --location="$REGION" \
+      --project="$PROJECT_ID" --format='value(name)' 2>/dev/null); do
+    [ "${n##*/}" = "$SWP_POLICY_NAME" ] && return 0
+  done
+  return 1
+}
+
+# swp_policy_export <dest> / swp_rule_export <rule> <dest>: export to YAML (0 = exists)
+swp_policy_export() {
+  gcloud network-security gateway-security-policies export "$SWP_POLICY_NAME" \
+    --location="$REGION" --project="$PROJECT_ID" --destination="$1" >/dev/null 2>&1
+}
+swp_rule_export() {
+  gcloud network-security gateway-security-policies rules export "$1" \
+    --gateway-security-policy="$SWP_POLICY_NAME" --location="$REGION" \
+    --project="$PROJECT_ID" --destination="$2" >/dev/null 2>&1
+}
+
+# gateway_backed_by_swp <agent-gateway json/yaml file>: accepts canonical
+# //networkservices.googleapis.com/projects/P/locations/R/gateways/SWP and short forms
+gateway_backed_by_swp() {
+  "$LAB_PYTHON" "$INFRA_DIR/swp_check.py" gateway-ref "$1" --project "$PROJECT_ID" \
+    --region "$REGION" --swp "$SWP_NAME"
+}
+

@@ -153,10 +153,34 @@ if [ -s "$IMAGE_FILE" ]; then pass "image recorded: $(cat "$IMAGE_FILE")"
 else warn "no image recorded yet; run build_and_push.sh"; fi
 
 log "Secure Web Proxy"
-check "SWP policy $SWP_POLICY_NAME" \
-  network-security gateway-security-policies describe "$SWP_POLICY_NAME" --location="$REGION"
-check "SWP rule allow-gemini" network-security gateway-security-policies rules describe \
-  allow-gemini --gateway-security-policy="$SWP_POLICY_NAME" --location="$REGION"
+mkdir -p "$BUILD_DIR"
+pol_file="$BUILD_DIR/verify-swp-policy.yaml"; rule_file="$BUILD_DIR/verify-swp-rule.yaml"
+rm -f "$pol_file" "$rule_file"
+if swp_policy_export "$pol_file"; then
+  pass "SWP policy $SWP_POLICY_NAME exists (export)"
+  if probs="$("$LAB_PYTHON" "$INFRA_DIR/swp_check.py" policy "$pol_file" --project "$PROJECT_ID" \
+      --region "$REGION" --name "$SWP_POLICY_NAME")"; then
+    pass "SWP policy name/location = projects/$PROJECT_ID/locations/$REGION/gatewaySecurityPolicies/$SWP_POLICY_NAME"
+  else
+    while IFS= read -r l; do [ -n "$l" ] && fail "SWP policy: $l"; done <<< "$probs"
+  fi
+elif swp_policy_exists; then
+  warn "SWP policy export failed but list shows $SWP_POLICY_NAME; content not verified"
+  fail "SWP policy $SWP_POLICY_NAME could not be exported for verification"
+else
+  fail "SWP policy $SWP_POLICY_NAME not found in $REGION"
+fi
+if swp_rule_export allow-gemini "$rule_file"; then
+  pass "SWP rule allow-gemini exists (export)"
+  if probs="$("$LAB_PYTHON" "$INFRA_DIR/swp_check.py" rule "$rule_file" --project "$PROJECT_ID" \
+      --region "$REGION" --policy "$SWP_POLICY_NAME" --name allow-gemini)"; then
+    pass "SWP rule allow-gemini: ALLOW, enabled, host() == '${REGION}-aiplatform.googleapis.com'"
+  else
+    while IFS= read -r l; do [ -n "$l" ] && fail "SWP rule allow-gemini: $l"; done <<< "$probs"
+  fi
+else
+  fail "SWP rule allow-gemini not found in policy $SWP_POLICY_NAME"
+fi
 if gcloud network-services gateways describe "$SWP_NAME" --location="$REGION" \
     --project="$PROJECT_ID" --format='value(type)' 2>/dev/null | grep -qx SECURE_WEB_GATEWAY; then
   pass "SWP $SWP_NAME (type SECURE_WEB_GATEWAY, $REGION)"
@@ -173,9 +197,10 @@ else
   pass "Agent Gateway $GATEWAY_NAME exists in $REGION"
   if printf '%s' "$gw_json" | grep -q '"selfManaged"'; then pass "gateway is selfManaged"
   else fail "gateway is not selfManaged (token policies require selfManaged)"; fi
-  swp_uri="projects/${PROJECT_ID}/locations/${REGION}/gateways/${SWP_NAME}"
-  if printf '%s' "$gw_json" | grep -q "$swp_uri"; then pass "gateway is backed by $SWP_NAME"
-  else fail "gateway does not reference $swp_uri"; fi
+  mkdir -p "$BUILD_DIR"; printf '%s' "$gw_json" > "$BUILD_DIR/verify-agent-gateway.json"
+  if probs="$(gateway_backed_by_swp "$BUILD_DIR/verify-agent-gateway.json")"; then
+    pass "gateway is backed by $SWP_NAME (selfManaged.resourceUris)"
+  else fail "gateway: $probs"; fi
 fi
 
 log "Token management policies (enforcement mode: $ENFORCEMENT_MODE)"
