@@ -185,6 +185,67 @@ def test_tls_inspection_and_swp_policy_manifests(tmp_path):
                            "cost-lab-swp-tls-inspection", PNUM) == []
 
 
+def test_tls_inspection_list_verification():
+    good = [{
+        "name": f"projects/{PID}/locations/{REG}/tlsInspectionPolicies/cost-lab-swp-tls-inspection",
+        "caPool": f"projects/{PID}/locations/{REG}/caPools/cost-lab-swp-ca-pool",
+    }]
+    assert sc.check_tls_inspection_list(
+        good, PID, REG, "cost-lab-swp-tls-inspection", "cost-lab-swp-ca-pool", PNUM) == []
+    # Project-number canonicalization accepted too
+    good_num = [{
+        "name": f"projects/{PNUM}/locations/{REG}/tlsInspectionPolicies/cost-lab-swp-tls-inspection",
+        "caPool": f"projects/{PNUM}/locations/{REG}/caPools/cost-lab-swp-ca-pool",
+    }]
+    assert sc.check_tls_inspection_list(
+        good_num, PID, REG, "cost-lab-swp-tls-inspection", "cost-lab-swp-ca-pool", PNUM) == []
+    # Missing policy fails
+    probs_missing = sc.check_tls_inspection_list(
+        [], PID, REG, "cost-lab-swp-tls-inspection", "cost-lab-swp-ca-pool", PNUM)
+    assert any("not found" in p for p in probs_missing)
+    # Wrong CA pool fails
+    wrong_pool = [{
+        "name": f"projects/{PID}/locations/{REG}/tlsInspectionPolicies/cost-lab-swp-tls-inspection",
+        "caPool": f"projects/{PID}/locations/{REG}/caPools/other-pool",
+    }]
+    probs_pool = sc.check_tls_inspection_list(
+        wrong_pool, PID, REG, "cost-lab-swp-tls-inspection", "cost-lab-swp-ca-pool", PNUM)
+    assert any("caPool" in p for p in probs_pool)
+
+
+@pytest.mark.parametrize("routing_mode,should_pass", [
+    ("EXPLICIT_ROUTING_MODE", True),
+    (None, True),
+    ("", True),
+    ("NEXT_HOP_ROUTING_MODE", False),
+])
+def test_swp_gateway_routing_mode_default_handling(tmp_path, routing_mode, should_pass):
+    doc = _render(tmp_path, "manifests/swp_gateway.yaml")
+    if routing_mode is None:
+        doc.pop("routingMode", None)
+    else:
+        doc["routingMode"] = routing_mode
+    probs = sc.check_swp_gateway(
+        doc, PID, REG, "cost-lab-swp", "cost-lab-swp-cert", "cost-lab-swp-server-tls",
+        "cost-lab-swp-policy", "cost-lab-subnet", PNUM)
+    if should_pass:
+        assert probs == [], probs
+    else:
+        assert any("EXPLICIT_ROUTING_MODE" in p for p in probs), probs
+
+
+def test_no_script_uses_tls_inspection_describe():
+    for f in INFRA.glob("*.sh"):
+        text = f.read_text()
+        assert "tls-inspection-policies describe" not in text, f"{f.name} uses unsupported describe"
+
+
+def test_verify_warns_not_fails_on_stale_live_istio_annotation():
+    v = (INFRA / "verify_gateway.sh").read_text()
+    assert 'warn "live Deployment $RUNNER_NAME is stale' in v
+    assert 'fail "dead Istio sidecar annotation $ISTIO_SIDECAR_EXCL_ANN found in rendered' in v
+
+
 # ---------------- 5 & 6. Agent Gateway AuthzPolicy & runtime-bound-token modes ----------------
 @pytest.mark.parametrize("bound_flag,expected_sni", [
     ("false", "us-central1-aiplatform.googleapis.com"),

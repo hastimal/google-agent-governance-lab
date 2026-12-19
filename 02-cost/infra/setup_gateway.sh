@@ -174,11 +174,12 @@ gcloud network-security server-tls-policies import "$SERVER_TLS_POLICY_NAME" \
 [ "$stp_existed" = yes ] || record_created "server-tls-policy:$SERVER_TLS_POLICY_NAME"
 ok "ServerTlsPolicy $SERVER_TLS_POLICY_NAME (ALLOW_INVALID_OR_MISSING_CLIENT_CERT)"
 
-# 5e. Network Security TlsInspectionPolicy
+# 5e. Network Security TlsInspectionPolicy (installed gcloud has import/export/list/delete; no describe)
 render "$MANIFEST_DIR/tls_inspection_policy.yaml" "$BUILD_DIR/tls_inspection_policy.yaml"
 tip_existed=no
-exists network-security tls-inspection-policies describe "$TLS_INSPECTION_POLICY_NAME" \
-  --location="$REGION" && tip_existed=yes
+gcloud network-security tls-inspection-policies list --location="$REGION" --project="$PROJECT_ID" \
+  --format='value(name)' 2>/dev/null | grep -q "/tlsInspectionPolicies/${TLS_INSPECTION_POLICY_NAME}$" \
+  && tip_existed=yes
 gcloud network-security tls-inspection-policies import "$TLS_INSPECTION_POLICY_NAME" \
   --source="$BUILD_DIR/tls_inspection_policy.yaml" --location="$REGION" \
   --project="$PROJECT_ID" --quiet

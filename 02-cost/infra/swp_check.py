@@ -14,6 +14,7 @@ Usage (prints one problem per line on stdout; exit 0 = OK, 1 = problems, 2 = usa
                --server-tls-policy STP --policy POLICY --subnetwork SUBNET [--project-number N]
   swp_check.py server-tls-policy FILE --project P --region R --name STP --trust-config TC [--project-number N]
   swp_check.py trust-config FILE --project P --region R --name TC [--project-number N]
+  swp_check.py tls-inspection-list FILE --project P --region R --name TIP --ca-pool POOL [--project-number N]
   swp_check.py authz-policy FILE --project P --region R --name AP --gateway GW --sni SNI [--project-number N]
   swp_check.py shared-ca FILE
   swp_check.py normalize URI
@@ -190,18 +191,48 @@ def check_server_tls_policy(doc: dict, project: str, region: str, name: str,
     return probs
 
 
+def check_tls_inspection_list(doc: list | dict, project: str, region: str, name: str,
+                              ca_pool: str,
+                              project_number: str | None = None) -> list[str]:
+    """Verify TlsInspectionPolicy from `gcloud network-security tls-inspection-policies list` output.
+    The installed gcloud has no `describe` subcommand for tls-inspection-policies."""
+    items = doc if isinstance(doc, list) else []
+    wants = _expected_paths(project, project_number,
+                            f"locations/{region}/tlsInspectionPolicies/{name}")
+    match = None
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        n = normalize(str(item.get("name") or ""))
+        if n in wants or n.endswith(f"/locations/{region}/tlsInspectionPolicies/{name}"):
+            match = item
+            break
+    if match is None:
+        return [f"TlsInspectionPolicy '{name}' not found in list output for location '{region}'"]
+    probs = []
+    n = normalize(str(match.get("name") or ""))
+    m = re.match(r"projects/[^/]+/locations/([^/]+)/", n)
+    if not m or m.group(1) != region:
+        probs.append(f"TlsInspectionPolicy location '{m.group(1) if m else '?'}' != expected '{region}'")
+    pool = normalize(str(match.get("caPool") or ""))
+    if not pool.endswith(f"/caPools/{ca_pool}"):
+        probs.append(f"TlsInspectionPolicy caPool '{pool}' does not end with '/caPools/{ca_pool}'")
+    return probs
+
+
 def check_swp_gateway(doc: dict, project: str, region: str, swp: str, cert: str,
                       server_tls_policy: str, policy: str, subnetwork: str,
                       project_number: str | None = None) -> list[str]:
     """Verify SWP gateway has frontend mTLS (certificateUrls, serverTlsPolicy), ports [443, 80],
-    EXPLICIT_ROUTING_MODE, gatewaySecurityPolicy, and standard subnetwork."""
+    EXPLICIT_ROUTING_MODE (or omitted default), gatewaySecurityPolicy, and standard subnetwork."""
     if not isinstance(doc, dict) or not doc:
         return ["SWP gateway description is empty or not a mapping"]
     probs = []
     if doc.get("type") != "SECURE_WEB_GATEWAY":
         probs.append(f"type is {doc.get('type')!r}, expected 'SECURE_WEB_GATEWAY'")
-    if doc.get("routingMode") != "EXPLICIT_ROUTING_MODE":
-        probs.append(f"routingMode is {doc.get('routingMode')!r}, expected 'EXPLICIT_ROUTING_MODE'")
+    routing_mode = doc.get("routingMode")
+    if routing_mode not in (None, "", "EXPLICIT_ROUTING_MODE"):
+        probs.append(f"routingMode is {routing_mode!r}, expected 'EXPLICIT_ROUTING_MODE' (or omitted default)")
     ports = {int(p) for p in (doc.get("ports") or []) if str(p).isdigit()}
     for required_port in (443, 80):
         if required_port not in ports:
@@ -309,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     for cmd in ("policy", "rule", "gateway-ref", "swp-gateway", "server-tls-policy",
-                "trust-config", "authz-policy"):
+                "trust-config", "tls-inspection-list", "authz-policy"):
         s = sub.add_parser(cmd)
         s.add_argument("file")
         s.add_argument("--project", required=True)
@@ -335,6 +366,9 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--trust-config", required=True)
         elif cmd == "trust-config":
             s.add_argument("--name", required=True)
+        elif cmd == "tls-inspection-list":
+            s.add_argument("--name", required=True)
+            s.add_argument("--ca-pool", required=True)
         elif cmd == "authz-policy":
             s.add_argument("--name", required=True)
             s.add_argument("--gateway", required=True)
@@ -372,6 +406,9 @@ def main(argv: list[str] | None = None) -> int:
                                         a.project_number)
     elif a.cmd == "trust-config":
         probs = check_trust_config(doc, a.project, a.region, a.name, a.project_number)
+    elif a.cmd == "tls-inspection-list":
+        probs = check_tls_inspection_list(doc, a.project, a.region, a.name, a.ca_pool,
+                                          a.project_number)
     else:
         probs = check_authz_policy(doc, a.project, a.region, a.name, a.gateway, a.sni,
                                    a.project_number)

@@ -132,8 +132,19 @@ else
   fail "ServerTlsPolicy $SERVER_TLS_POLICY_NAME not found in $REGION"
 fi
 
-check "TlsInspectionPolicy $TLS_INSPECTION_POLICY_NAME ($REGION)" \
-  network-security tls-inspection-policies describe "$TLS_INSPECTION_POLICY_NAME" --location="$REGION"
+tip_file="$BUILD_DIR/verify-tls-inspection-list.json"
+if gcloud network-security tls-inspection-policies list --location="$REGION" \
+    --project="$PROJECT_ID" --format=json > "$tip_file" 2>/dev/null; then
+  if probs="$("$LAB_PYTHON" "$INFRA_DIR/swp_check.py" tls-inspection-list "$tip_file" \
+      --project "$PROJECT_ID" --region "$REGION" --name "$TLS_INSPECTION_POLICY_NAME" \
+      --ca-pool "$SWP_CA_POOL" --project-number "$PROJECT_NUMBER")"; then
+    pass "TlsInspectionPolicy $TLS_INSPECTION_POLICY_NAME exists in $REGION (caPool -> caPools/$SWP_CA_POOL)"
+  else
+    while IFS= read -r l; do [ -n "$l" ] && fail "TlsInspectionPolicy: $l"; done <<< "$probs"
+  fi
+else
+  fail "TlsInspectionPolicy list failed in $REGION (permission or API error)"
+fi
 
 log "Ambient egress wiring"
 if [ "${K8S_OK:-no}" != yes ]; then
@@ -216,7 +227,7 @@ if [ "${K8S_OK:-no}" = yes ]; then
     live_istio="$(kubectl get deployment "$RUNNER_NAME" -n "$K8S_NAMESPACE" \
       -o "jsonpath={.spec.template.metadata.annotations.traffic\.sidecar\.istio\.io/excludeOutboundIPRanges}" 2>/dev/null || true)"
     if [ -n "$live_istio" ]; then
-      fail "live Deployment $RUNNER_NAME still carries dead Istio annotation $ISTIO_SIDECAR_EXCL_ANN (re-run run_governed.sh to update)"
+      warn "live Deployment $RUNNER_NAME is stale: still carries dead Istio annotation $ISTIO_SIDECAR_EXCL_ANN (run_governed.sh reconciles it automatically from the current manifest)"
     else
       pass "live Deployment $RUNNER_NAME has no dead Istio annotation"
     fi
