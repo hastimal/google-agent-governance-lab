@@ -184,3 +184,71 @@ def test_verify_swp_block_end_to_end(stub, policy, rule, expect_fails, needle):
     assert f"FAILS={expect_fails}" in r.stdout, r.stdout + r.stderr
     assert needle in r.stdout
     assert "describe" not in (stub / "calls.log").read_text()
+
+
+# ---------------- project ID vs project NUMBER canonicalization ----------------
+PID, PNUM = "active-dahlia-518102-m3", "160827117460"
+
+
+def _gw(uri):
+    return {"selfManaged": {"resourceUris": [uri]}}
+
+
+@pytest.mark.parametrize("uri,form", [
+    (f"projects/{PID}/locations/us-central1/gateways/cost-lab-swp", "project ID"),
+    (f"projects/{PNUM}/locations/us-central1/gateways/cost-lab-swp",
+     f"canonicalized project number {PNUM}"),
+    (f"//networkservices.googleapis.com/projects/{PNUM}/locations/us-central1/gateways/cost-lab-swp",
+     f"canonicalized project number {PNUM}"),
+    (f"//networkservices.googleapis.com/projects/{PID}/locations/us-central1/gateways/cost-lab-swp",
+     "project ID"),
+])
+def test_gateway_ref_accepts_id_and_number(uri, form):
+    matched, probs = sc.match_gateway_ref(_gw(uri), PID, "us-central1", "cost-lab-swp", PNUM)
+    assert probs == [] and matched == form
+
+
+@pytest.mark.parametrize("uri", [
+    "projects/999999999999/locations/us-central1/gateways/cost-lab-swp",     # wrong number
+    f"projects/{PNUM}/locations/europe-west4/gateways/cost-lab-swp",         # wrong region
+    f"projects/{PNUM}/locations/us-central1/gateways/other-swp",             # wrong SWP
+    f"projects/{PNUM}/locations/us-central1/gateways/cost-lab-swp-2",        # no substring match
+    f"projects/{PNUM}/locations/us-central1/gateways/cost-lab-swp/extra",    # full-path only
+])
+def test_gateway_ref_rejects_mismatches(uri):
+    matched, probs = sc.match_gateway_ref(_gw(uri), PID, "us-central1", "cost-lab-swp", PNUM)
+    assert matched is None and probs
+
+
+def test_project_number_form_rejected_when_number_unknown():
+    uri = f"projects/{PNUM}/locations/us-central1/gateways/cost-lab-swp"
+    assert sc.check_gateway_ref(_gw(uri), PID, "us-central1", "cost-lab-swp")  # no number given
+
+
+def test_cli_prints_matched_form(tmp_path, capsys):
+    f = tmp_path / "gw.json"
+    f.write_text('{"selfManaged": {"resourceUris": ["projects/%s/locations/us-central1/'
+                 'gateways/cost-lab-swp"]}}' % PNUM)
+    rc = sc.main(["gateway-ref", str(f), "--project", PID, "--region", "us-central1",
+                  "--swp", "cost-lab-swp", "--project-number", PNUM])
+    assert rc == 0 and capsys.readouterr().out.strip() == f"OK canonicalized project number {PNUM}"
+
+
+@needs_bash
+def test_shell_resolves_project_number_and_reports_form(stub):
+    # gcloud stub: answer `projects describe` with the number; everything else as before
+    (stub / "gcloud").write_text(STUB.replace(
+        "case \"$args\" in",
+        f"case \"$args\" in\n  *\"projects describe\"*) echo {PNUM}; exit 0;;", 1))
+    f = stub / "gw.json"
+    f.write_text('{"selfManaged": {"resourceUris": ["projects/%s/locations/us-central1/'
+                 'gateways/cost-lab-swp"]}}' % PNUM)
+    env = {**os.environ, "PROJECT_ID": PID, "REGION": "us-central1", "STUB_DIR": str(stub),
+           "PATH": f"{stub}:{os.environ['PATH']}"}
+    env.pop("PROJECT_NUMBER", None)
+    r = subprocess.run(["bash", "-c", f"source ./lib.sh; gateway_backed_by_swp {f}"],
+                       cwd=INFRA, env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and f"canonicalized project number {PNUM}" in r.stdout
+    calls = (stub / "calls.log").read_text()
+    assert f"projects describe {PID} --format=value(projectNumber)" in calls
+    assert "agent-gateways" not in calls, "verification must not touch the gateway"

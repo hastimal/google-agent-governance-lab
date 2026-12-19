@@ -8,7 +8,8 @@ The installed gcloud exposes only import/export/list/delete for
 Usage (prints one problem per line on stdout; exit 0 = OK, 1 = problems, 2 = usage/parse):
   swp_check.py policy FILE --project P --region R --name POLICY
   swp_check.py rule   FILE --project P --region R --policy POLICY --name RULE
-  swp_check.py gateway-ref FILE --project P --region R --swp SWP   (Agent Gateway JSON/YAML)
+  swp_check.py gateway-ref FILE --project P --region R --swp SWP [--project-number N]
+               (Agent Gateway JSON/YAML; prints "OK <matched form>" on success)
   swp_check.py normalize URI
 """
 
@@ -80,15 +81,34 @@ def check_rule(doc: dict, project: str, region: str, policy: str, name: str) -> 
     return probs
 
 
-def check_gateway_ref(doc: dict, project: str, region: str, swp: str) -> list[str]:
-    want = f"projects/{project}/locations/{region}/gateways/{swp}"
+def expected_gateway_refs(project: str, region: str, swp: str,
+                          project_number: str | None = None) -> dict[str, str]:
+    """Equivalent full SWP paths. The Agent Gateway API may canonicalize the project ID to
+    the project NUMBER when the resource is read back, so both forms are valid."""
+    refs = {f"projects/{project}/locations/{region}/gateways/{swp}": "project ID"}
+    if project_number and project_number != project:
+        refs[f"projects/{project_number}/locations/{region}/gateways/{swp}"] = (
+            f"canonicalized project number {project_number}")
+    return refs
+
+
+def match_gateway_ref(doc: dict, project: str, region: str, swp: str,
+                      project_number: str | None = None) -> tuple[str | None, list[str]]:
+    """Return (matched-form-description, problems). Compares COMPLETE normalized paths."""
     sm = (doc or {}).get("selfManaged") if isinstance(doc, dict) else None
     if not isinstance(sm, dict):
-        return ["Agent Gateway is not selfManaged"]
+        return None, ["Agent Gateway is not selfManaged"]
+    refs = expected_gateway_refs(project, region, swp, project_number)
     uris = [normalize(u) for u in sm.get("resourceUris", []) or []]
-    if want not in uris:
-        return [f"selfManaged.resourceUris {uris} do not include {want}"]
-    return []
+    for u in uris:
+        if u in refs:
+            return refs[u], []
+    return None, [f"selfManaged.resourceUris {uris} match none of {sorted(refs)}"]
+
+
+def check_gateway_ref(doc: dict, project: str, region: str, swp: str,
+                      project_number: str | None = None) -> list[str]:
+    return match_gateway_ref(doc, project, region, swp, project_number)[1]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -107,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--name", required=True)
         else:
             s.add_argument("--swp", required=True)
+            s.add_argument("--project-number", default=None)
     n = sub.add_parser("normalize")
     n.add_argument("uri")
     a = p.parse_args(argv)
@@ -123,7 +144,10 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "rule":
         probs = check_rule(doc, a.project, a.region, a.policy, a.name)
     else:
-        probs = check_gateway_ref(doc, a.project, a.region, a.swp)
+        matched, probs = match_gateway_ref(doc, a.project, a.region, a.swp, a.project_number)
+        if not probs:
+            print(f"OK {matched}")
+            return 0
     for pr in probs:
         print(pr)
     return 1 if probs else 0

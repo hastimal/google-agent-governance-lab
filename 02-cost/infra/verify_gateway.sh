@@ -199,7 +199,7 @@ else
   else fail "gateway is not selfManaged (token policies require selfManaged)"; fi
   mkdir -p "$BUILD_DIR"; printf '%s' "$gw_json" > "$BUILD_DIR/verify-agent-gateway.json"
   if probs="$(gateway_backed_by_swp "$BUILD_DIR/verify-agent-gateway.json")"; then
-    pass "gateway is backed by $SWP_NAME (selfManaged.resourceUris)"
+    pass "gateway references $SWP_NAME (${probs#OK })"
   else fail "gateway: $probs"; fi
 fi
 

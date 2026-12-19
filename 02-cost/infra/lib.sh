@@ -479,8 +479,16 @@ swp_rule_export() {
 
 # gateway_backed_by_swp <agent-gateway json/yaml file>: accepts canonical
 # //networkservices.googleapis.com/projects/P/locations/R/gateways/SWP and short forms
+# The API may return the project NUMBER instead of the ID; both are accepted (full-path match).
+# Prints "OK <matched form>" on success, problems otherwise. Read-only.
+project_number() {
+  [ -n "${PROJECT_NUMBER:-}" ] && { echo "$PROJECT_NUMBER"; return 0; }
+  gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)' 2>/dev/null || true
+}
 gateway_backed_by_swp() {
+  local num
+  num="$(project_number)"
   "$LAB_PYTHON" "$INFRA_DIR/swp_check.py" gateway-ref "$1" --project "$PROJECT_ID" \
-    --region "$REGION" --swp "$SWP_NAME"
+    --region "$REGION" --swp "$SWP_NAME" ${num:+--project-number "$num"}
 }
 
