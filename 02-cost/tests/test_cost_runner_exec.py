@@ -70,11 +70,24 @@ def test_runs_all_scenarios_sequentially_via_exec(tmp_path):
     assert "rollout status deployment/cost-lab-runner" in calls
 
 
-def test_applies_agent_identity_deployment(tmp_path):
+def test_applies_workload_identity_deployment_by_default(tmp_path):
     r, _ = _run(tmp_path, "normal")
     assert r.returncode == 0, r.stderr[-2000:]
+    assert "identity_mode=workload" in r.stderr
     d = yaml.safe_load((tmp_path / "applied.yaml").read_text())
     assert d["kind"] == "Deployment" and d["metadata"]["labels"]["registry.gke.io/functional-type"] == "AGENT"
+    assert d["spec"]["template"]["spec"]["serviceAccountName"] == "cost-lab-agent"
+    ann = d["spec"]["template"]["metadata"].get("annotations") or {}
+    assert "iam.gke.io/spiffe-identity-type" not in ann
+    assert "iam.gke.io/identity" not in ann
+    assert "iam.gke.io/inject-podcertificates" not in ann
+
+
+def test_applies_agent_identity_deployment_when_opted_in(tmp_path):
+    r, _ = _run(tmp_path, "normal", COST_LAB_IDENTITY_MODE="agent")
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert "unsupported in the preview environment" in r.stderr
+    d = yaml.safe_load((tmp_path / "applied.yaml").read_text())
     ann = d["spec"]["template"]["metadata"]["annotations"]
     assert ann["iam.gke.io/identity"] == "spiffe://agents.global.proj-160827117460.system.id.goog/*"
     assert "iam.gke.io/inject-podcertificates" not in ann

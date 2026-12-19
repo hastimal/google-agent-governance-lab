@@ -56,6 +56,7 @@ flowchart LR
 | `SWP_CERT_NAME` / `TRUST_CONFIG_NAME` | `cost-lab-swp-cert` / `cost-lab-swp-trust` | Certificate Manager server cert & `TrustConfig` for SWP frontend mTLS |
 | `SERVER_TLS_POLICY_NAME` / `TLS_INSPECTION_POLICY_NAME` | `cost-lab-swp-server-tls` / `cost-lab-swp-tls-inspection` | Network Security `ServerTlsPolicy` & `TlsInspectionPolicy` attached to SWP |
 | `GATEWAY_NAME` / `AUTHZ_POLICY_NAME` | `cost-governance-gateway` / `cost-lab-allow-vertex` | **self-managed** Agent Gateway + L4 `AuthzPolicy` attached to `agentGateways/${GATEWAY_NAME}` |
+| `COST_LAB_IDENTITY_MODE` | `workload` | `workload` (default, supported Standard GKE Workload Identity / ADC) or `agent` (experimental Managed Agent Identity; currently unsupported with Ambient SWP preview) |
 | `COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN` | `false` | `false` (Path B default: `<REGION>-aiplatform.googleapis.com`) or `true` (Path A: `<REGION>-aiplatform.mtls.googleapis.com`) |
 | `AGG_POLICY_NAME` / `BUDGET_POLICY_NAME` | `cost-lab-aggregation` / `cost-lab-budget` | token policies |
 | `K8S_NAMESPACE` / `K8S_SA` | `cost-lab` / `cost-lab-agent` | agent workload namespace (ambient) / identity |
@@ -220,7 +221,31 @@ recorded in `infra/.state/created.txt`. Both directories are git-ignored.
 **On failure:** the script stops at the failing step and prints the line number. Fix the cause
 and re-run; completed steps are skipped.
 
-## Agent Identity and runtime-bound token modes
+## Identity modes: `COST_LAB_IDENTITY_MODE=workload|agent`
+
+- **`workload` (default, supported):** uses Standard GKE Workload Identity / ADC via
+  `serviceAccountName: cost-lab-agent` and the existing `svc.id.goog` WIF IAM binding. All
+  experimental `iam.gke.io/*` Agent Identity annotations are omitted from `runner_deployment.yaml`.
+  This is the supported path for GKE Ambient → Secure Web Proxy preview.
+- **`agent` (experimental, opt-in):** preserves the Managed Agent Identity configuration
+  (`iam.gke.io/spiffe-identity-type: "agent-identity"`,
+  `iam.gke.io/identity: "spiffe://agents.global.proj-<PROJECT_NUMBER>.system.id.goog/*"`, and
+  Path A/Path B `inject-podcertificates` handling). Selecting `COST_LAB_IDENTITY_MODE=agent`
+  prints a prominent warning that Managed Agent Identity + Ambient SWP is currently unsupported
+  in the preview environment.
+
+### Observed Ambient + Managed Agent Identity Preview Blocker (not an application bug)
+
+- Agent Identity Pods in Ambient timed out reaching GKE metadata (`169.254.169.254`).
+- A fresh Agent Identity Ambient Pod remained stuck with `redirection=pending`.
+- Ambient NRI/Envoy reported a NACK caused by `cost-lab-egress` generating duplicate filter chains
+  with identical matcher `{}`.
+- The issue persisted after restarting both the managed Ambient proxy and the NRI plugin.
+- Standard Workload Identity (`COST_LAB_IDENTITY_MODE=workload`) avoids this unsupported preview
+  combination while preserving Ambient networking, `GCPEgressPolicy`, `GCPBackend`, Secure Web
+  Proxy, Agent Gateway, and the lab budget controller.
+
+## Agent Identity and runtime-bound token modes (experimental `identity_mode=agent`)
 Google's governed-egress documentation for Agent Gateway requires the workload to run with
 **Agent Identity**. The pod templates of the runner Deployment and the metadata smoke Deployment both carry:
 

@@ -94,6 +94,13 @@ COST_LAB_THINKING_LEVEL="${COST_LAB_THINKING_LEVEL:-LOW}"
 ENABLE_RUNTIME_BOUND_TOKEN="${COST_LAB_ENABLE_RUNTIME_BOUND_TOKEN:-false}"
 SCENARIOS="normal repetitive retry_loop runaway"
 
+# Identity mode for the governed runner Pod (default: workload):
+#   workload: Standard GKE Workload Identity / ADC (supported with Ambient -> SWP preview)
+#   agent:    Experimental Managed Agent Identity (iam.gke.io/spiffe-identity-type=agent-identity);
+#             currently UNSUPPORTED with Ambient -> SWP preview. Retained for experimentation.
+IDENTITY_MODE="${COST_LAB_IDENTITY_MODE:-workload}"
+AGENT_IDENTITY_UNSUPPORTED_WARNING="EXPERIMENTAL: Managed Agent Identity + Ambient SWP is currently unsupported in the preview environment and is retained only for experimentation."
+
 # Budget enforcement for governed runs (never switched automatically):
 #   native: Google Agent Gateway TokenAggregationPolicy + TokenBudgetPolicy (authoritative)
 #   lab:    in-workload LabBudgetController; token policies are NOT created
@@ -150,7 +157,7 @@ print_config() {
   CLUSTER: $MACHINE_TYPE x$NUM_NODES in $NODE_ZONE, $DISK_TYPE ${DISK_SIZE_GB}GB, $RELEASE_CHANNEL, GKE >= $MIN_GKE_VERSION
   RECREATE_CLUSTER=${RECREATE_CLUSTER:-no}  REPLACE_WRONG_GATEWAY=${REPLACE_WRONG_GATEWAY:-no}
   GATEWAY_NAME=$GATEWAY_NAME  AUTHZ_POLICY_NAME=$AUTHZ_POLICY_NAME (SNI=$(vertex_endpoint_host), bound_token=$ENABLE_RUNTIME_BOUND_TOKEN)
-  TOKEN_POLICIES: $AGG_POLICY_NAME / $BUDGET_POLICY_NAME
+  IDENTITY_MODE=$IDENTITY_MODE  TOKEN_POLICIES: $AGG_POLICY_NAME / $BUDGET_POLICY_NAME
 EOF
 }
 
@@ -168,16 +175,22 @@ was_created_by_lab() { grep -qxF "$1" "$STATE_FILE" 2>/dev/null; }
 # render <template> <output>: substitute ONLY the lab's ${VARS} (never the whole env)
 render() {
   mkdir -p "$(dirname "$2")"
+  validate_identity_mode
   VERTEX_ENDPOINT_HOST="$(vertex_endpoint_host)"
   if [ "$ENABLE_RUNTIME_BOUND_TOKEN" = true ]; then
     INJECT_PODCERTS_YAML=$'\n        iam.gke.io/inject-podcertificates: "true"'
   else
     INJECT_PODCERTS_YAML=""
   fi
+  if [ "$IDENTITY_MODE" = agent ]; then
+    RUNNER_IDENTITY_ANNOTATIONS_YAML=$'\n      annotations:\n        iam.gke.io/spiffe-identity-type: "agent-identity"\n        iam.gke.io/identity: "spiffe://agents.global.proj-'"${PROJECT_NUMBER}"'.system.id.goog/*"'"${INJECT_PODCERTS_YAML}"
+  else
+    RUNNER_IDENTITY_ANNOTATIONS_YAML=""
+  fi
   export PROJECT_ID REGION NETWORK SUBNET CLUSTER_NAME SWP_NAME SWP_POLICY_NAME SWP_ADDRESS \
     SWP_CA_POOL SWP_ROOT_CA SWP_CERT_NAME TRUST_CONFIG_NAME SERVER_TLS_POLICY_NAME \
     TLS_INSPECTION_POLICY_NAME AUTHZ_POLICY_NAME VERTEX_ENDPOINT_HOST ENABLE_RUNTIME_BOUND_TOKEN \
-    INJECT_PODCERTS_YAML \
+    INJECT_PODCERTS_YAML RUNNER_IDENTITY_ANNOTATIONS_YAML IDENTITY_MODE \
     GATEWAY_NAME K8S_NAMESPACE K8S_SA SWP_BACKEND_NAME EGRESS_POLICY_NAME EXCLUDE_CIDRS_YAML \
     AGENT_GATEWAY_PROTOCOLS_YAML IMAGE \
     COST_LAB_MODEL COST_LAB_THINKING_LEVEL ENFORCEMENT_MODE NATIVE_TOKEN_POLICY_AVAILABLE \
@@ -186,7 +199,7 @@ render() {
 ${SWP_POLICY_NAME} ${SWP_ADDRESS} ${SWP_CA_POOL} ${SWP_ROOT_CA} ${SWP_CERT_NAME} \
 ${TRUST_CONFIG_NAME} ${SERVER_TLS_POLICY_NAME} ${TLS_INSPECTION_POLICY_NAME} \
 ${AUTHZ_POLICY_NAME} ${VERTEX_ENDPOINT_HOST} ${ENABLE_RUNTIME_BOUND_TOKEN} \
-${INJECT_PODCERTS_YAML} \
+${INJECT_PODCERTS_YAML} ${RUNNER_IDENTITY_ANNOTATIONS_YAML} ${IDENTITY_MODE} \
 ${GATEWAY_NAME} ${K8S_NAMESPACE} ${K8S_SA} \
 ${SWP_BACKEND_NAME} ${EGRESS_POLICY_NAME} ${EXCLUDE_CIDRS_YAML} ${AGENT_GATEWAY_PROTOCOLS_YAML} \
 ${IMAGE} ${COST_LAB_MODEL} \
@@ -376,6 +389,18 @@ agent_identity_principal() {
   local num
   num="$(project_number)"
   echo "principal://agents.global.proj-${num}.system.id.goog/resources/container/projects/${num}/locations/${REGION}/clusters/${CLUSTER_NAME}/ns/${K8S_NAMESPACE}/sa/${K8S_SA}"
+}
+
+# validate_identity_mode: must be "workload" (default, supported) or "agent" (experimental)
+validate_identity_mode() {
+  case "$IDENTITY_MODE" in
+    workload|agent) ;;
+    *) die "COST_LAB_IDENTITY_MODE='$IDENTITY_MODE' is invalid; use workload or agent";;
+  esac
+}
+
+agent_identity_mode_banner() {
+  printf '\033[1;33m%s\033[0m\n' "!!! ${AGENT_IDENTITY_UNSUPPORTED_WARNING}" >&2
 }
 
 # validate_runtime_bound_token_mode: must be explicit "true" (Path A) or "false" (Path B)

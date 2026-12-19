@@ -295,13 +295,15 @@ def test_invalid_bound_token_flag_rejected(tmp_path):
 @needs_bash
 def test_check_annotations_and_runner_reject_dead_istio_annotation(tmp_path):
     out = tmp_path / "runner.yaml"
-    _bash(f"runner_vars; IMAGE=img; render manifests/runner_deployment.yaml {out}", tmp_path)
+    _bash(f"runner_vars; IMAGE=img; render manifests/runner_deployment.yaml {out}", tmp_path,
+          COST_LAB_IDENTITY_MODE="agent")
     doc = yaml.safe_load(out.read_text())
     doc["spec"]["template"]["metadata"]["annotations"][
         "traffic.sidecar.istio.io/excludeOutboundIPRanges"] = "169.254.169.254/32"
     out.write_text(yaml.safe_dump(doc))
-    r1 = _bash(f"check_agent_identity_annotations {out} pod_template", tmp_path)
-    r2 = _bash(f"check_runner_deployment {out}", tmp_path)
+    r1 = _bash(f"check_agent_identity_annotations {out} pod_template", tmp_path,
+               COST_LAB_IDENTITY_MODE="agent")
+    r2 = _bash(f"check_runner_deployment {out}", tmp_path, COST_LAB_IDENTITY_MODE="agent")
     assert "dead Istio sidecar annotation" in r1.stdout
     assert "dead Istio sidecar annotation" in r2.stdout
 

@@ -24,8 +24,10 @@ elif valid_scenario "$arg"; then scenarios="$arg"
 else die "usage: $(basename "$0") <$(echo "$SCENARIOS" | tr ' ' '|')|all>"; fi
 READY_TIMEOUT="${READY_TIMEOUT:-600s}"
 
-log "Preflight (enforcement mode: $ENFORCEMENT_MODE)"
+log "Preflight (enforcement mode: $ENFORCEMENT_MODE, identity_mode=$IDENTITY_MODE)"
 validate_enforcement_mode
+validate_identity_mode
+[ "$IDENTITY_MODE" = agent ] && agent_identity_mode_banner
 if [ "$ENFORCEMENT_MODE" = native ]; then
   # Google token-group attribution only exists with native token policies.
   if [ "$scenarios" != normal ] && [ "${ATTRIBUTION_CONFIRMED:-}" != yes ]; then
@@ -53,14 +55,22 @@ log "Runner Deployment $RUNNER_NAME (image $IMAGE)"
 mkdir -p "$BUILD_DIR" "$STATE_DIR"
 manifest="$BUILD_DIR/runner_deployment.yaml"
 render "$MANIFEST_DIR/runner_deployment.yaml" "$manifest"
-probs="$(check_runner_deployment "$manifest")$(check_agent_identity_annotations "$manifest" pod_template)"
+if [ "$IDENTITY_MODE" = agent ]; then
+  probs="$(check_runner_deployment "$manifest")$(check_agent_identity_annotations "$manifest" pod_template)"
+else
+  probs="$(check_runner_deployment "$manifest")"
+fi
 [ -z "$probs" ] || die "rendered runner Deployment is invalid: $probs"
 kubectl apply -f "$manifest" >/dev/null
 kubectl rollout status "deployment/$RUNNER_NAME" -n "$K8S_NAMESPACE" --timeout="$READY_TIMEOUT" >&2 \
   || die "runner Deployment did not become Ready (kubectl describe deploy $RUNNER_NAME -n $K8S_NAMESPACE)"
 pod="$(runner_pod)"
 [ -n "$pod" ] || die "no Ready runner Pod found"
-ok "runner Pod $pod Ready (serviceAccount $K8S_SA, Agent Identity $(expected_agent_identity))"
+if [ "$IDENTITY_MODE" = agent ]; then
+  ok "runner Pod $pod Ready (serviceAccount $K8S_SA, identity_mode=agent [EXPERIMENTAL] $(expected_agent_identity))"
+else
+  ok "runner Pod $pod Ready (serviceAccount $K8S_SA, identity_mode=workload)"
+fi
 
 rc_all=0
 for scenario in $scenarios; do

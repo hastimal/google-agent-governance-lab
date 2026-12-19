@@ -25,7 +25,9 @@ require_config
 validate_gateway_protocols      # before ANY gcloud mutation
 validate_enforcement_mode
 validate_runtime_bound_token_mode
+validate_identity_mode
 [ "$ENFORCEMENT_MODE" = lab ] && lab_mode_banner
+[ "$IDENTITY_MODE" = agent ] && agent_identity_mode_banner
 resolve_project_number          # Agent Identity & ServerTlsPolicy TrustConfig need project number
 ok "Agent Identity: $(expected_agent_identity)"
 ok "Vertex AI governed SNI: $(vertex_endpoint_host) (GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=$ENABLE_RUNTIME_BOUND_TOKEN)"

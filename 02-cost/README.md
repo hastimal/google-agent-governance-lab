@@ -208,13 +208,13 @@ and not Google's.
 > ([details](infra/README.md#about-the-protocols-field)).
 
 > [!NOTE]
-> The governed runner Deployment runs with **Agent Identity**
-> (`iam.gke.io/spiffe-identity-type: agent-identity`, a project-number SPIFFE identity, and
-> `iam.gke.io/inject-podcertificates: "true"`). Check with
-> `02-cost/infra/check_metadata_auth.sh` (Agent Identity + SPIFFE bundle verification) and
-> `02-cost/infra/check_swp_connectivity.sh` (live Ambient → SWP frontend mTLS HTTPS check).
-> Legacy Istio sidecar annotations (`traffic.sidecar.istio.io/excludeOutboundIPRanges`) are
-> **not** used by GKE Ambient and have been removed
+> The governed runner Deployment defaults to **`COST_LAB_IDENTITY_MODE=workload`** (Standard GKE
+> Workload Identity / ADC using `serviceAccountName: cost-lab-agent`), which is the supported path
+> for GKE Ambient → Secure Web Proxy preview. Experimental Managed Agent Identity (`COST_LAB_IDENTITY_MODE=agent`,
+> with Path B unbound / Path A bound-token modes) is retained for experimentation behind an
+> explicit opt-in and prints an unsupported-configuration warning. Legacy Istio sidecar annotations
+> (`traffic.sidecar.istio.io/excludeOutboundIPRanges`) are **not** used by GKE Ambient and have
+> been removed
 > ([infra details](infra/README.md#agent-identity-and-runtime-bound-token-modes)).
 
 **Governed path the scripts build:** GKE agent pod (ambient namespace `cost-lab`) → ambient
@@ -359,6 +359,13 @@ pytest -m live 02-cost    # live: ungoverned smoke; governed smoke runs only if 
   Certificate Manager SWP cert + `TrustConfig`, `ServerTlsPolicy` with
   `ALLOW_INVALID_OR_MISSING_CLIENT_CERT`, and `ports: [443, 80]`) and verifies live HTTPS egress
   with `02-cost/infra/check_swp_connectivity.sh`.
+- **Ambient + Managed Agent Identity preview blocker (not an application bug):** Google's
+  current Ambient → Secure Web Proxy preview supports Standard Workload Identity, not Managed
+  Agent Identity pools. In live testing, Agent Identity Pods experienced metadata timeouts, a
+  fresh Agent Identity Ambient Pod remained stuck at `redirection=pending`, and the Ambient
+  control plane reported an NRI/Envoy NACK caused by duplicate `cost-lab-egress` filter chains
+  with identical matcher `{}`—even after restarting both the managed Ambient proxy and the NRI
+  plugin. The default runner therefore uses `COST_LAB_IDENTITY_MODE=workload`.
 - **Preview Token Management API status:** `TokenAggregationPolicy` and `TokenBudgetPolicy`
   still return `NOT_FOUND: Method not found` in this project via both `gcloud alpha` and REST
   `v1alpha1`. `COST_LAB_ENFORCEMENT_MODE=lab` (`enforced_by=lab_budget_controller`) remains

@@ -26,7 +26,9 @@ require_tools gcloud kubectl
 require_config
 validate_enforcement_mode
 validate_runtime_bound_token_mode
+validate_identity_mode
 [ "$ENFORCEMENT_MODE" = lab ] && lab_mode_banner
+[ "$IDENTITY_MODE" = agent ] && agent_identity_mode_banner
 print_config
 
 log "APIs enabled"
@@ -192,7 +194,7 @@ else
   else fail "ambient CRDs not served: GKE ambient networking not enabled"; fi
 fi
 
-log "Runner Deployment (rendering, Agent Identity, Agent Registry label, no dead Istio annotation)"
+log "Runner Deployment (identity_mode=$IDENTITY_MODE, rendering, Agent Registry label, no dead Istio annotation)"
 runner_vars
 IMAGE="${IMAGE:-example.invalid/cost-lab:verify}"
 dep="$BUILD_DIR/runner-verify.yaml"
@@ -208,15 +210,23 @@ if [ -z "$probs" ]; then
 else
   while IFS= read -r l; do [ -n "$l" ] && fail "runner Deployment: $l"; done <<< "$probs"
 fi
-probs="$(check_agent_identity_annotations "$dep" pod_template)"
-if [ -z "$probs" ]; then
-  if [ "$ENABLE_RUNTIME_BOUND_TOKEN" = true ]; then
-    pass "runner pod template has Agent Identity annotations ($(expected_agent_identity), inject-podcertificates=true [Path A bound-token])"
+if [ "$IDENTITY_MODE" = agent ]; then
+  probs="$(check_agent_identity_annotations "$dep" pod_template)"
+  if [ -z "$probs" ]; then
+    if [ "$ENABLE_RUNTIME_BOUND_TOKEN" = true ]; then
+      pass "identity_mode=agent (EXPERIMENTAL): runner pod template has Agent Identity annotations ($(expected_agent_identity), inject-podcertificates=true [Path A bound-token])"
+    else
+      pass "identity_mode=agent (EXPERIMENTAL): runner pod template has Agent Identity annotations ($(expected_agent_identity), inject-podcertificates omitted [Path B unbound-token])"
+    fi
   else
-    pass "runner pod template has Agent Identity annotations ($(expected_agent_identity), inject-podcertificates omitted [Path B unbound-token])"
+    while IFS= read -r l; do [ -n "$l" ] && fail "runner Agent Identity: $l"; done <<< "$probs"
   fi
 else
-  while IFS= read -r l; do [ -n "$l" ] && fail "runner Agent Identity: $l"; done <<< "$probs"
+  if grep -qE "iam\.gke\.io/(spiffe-identity-type|identity|inject-podcertificates)" "$dep"; then
+    fail "identity_mode=workload: runner pod template must not carry experimental Agent Identity annotations"
+  else
+    pass "identity_mode=workload: standard GKE Workload Identity / ADC (no experimental iam.gke.io Agent Identity annotations)"
+  fi
 fi
 if grep -qF "$ISTIO_SIDECAR_EXCL_ANN" "$dep" "$smoke_dep" "$plain_dep"; then
   fail "dead Istio sidecar annotation $ISTIO_SIDECAR_EXCL_ANN found in rendered ambient workload manifest(s)"
