@@ -28,7 +28,7 @@ flowchart LR
 | `build_and_push.sh` | Builds the `cost_lab` image (Cloud Build by default, or `BUILDER=docker`) and pushes it to Artifact Registry. |
 | `run_governed.sh <scenario\|all>` | Applies the `cost-lab-runner` Deployment, waits until it's Ready, runs the benchmark **inside its Pod** with `kubectl exec` (scenario and mode passed explicitly), collects results and prints status and verdict. `all` runs the four scenarios in order. No Job is created. |
 | `check_token_policy_access.sh` | Read-only probe of the Preview Token Management API (gcloud, then REST). Prints `AVAILABLE` / `UNAVAILABLE_METHOD` / `PERMISSION_DENIED` / `ERROR` (exit 0/3/4/5). Never switches the mode. |
-| `check_metadata_auth.sh` | Agent Identity runtime check on a temporary Deployment: Ready, `gke-workload-spiffe-credentials`, live annotations, cert/key present, optional SAN trust-domain check. The metadata token request is diagnostic only. Prints PASS/FAIL and never shows secrets; always cleaned up. |
+| `check_metadata_auth.sh` | Agent Identity runtime check on a temporary Deployment: Ready, `gke-workload-spiffe-credentials`, live annotations, `x509.credential-bundle.private-key.pem` + `<TRUST_DOMAIN>.spiffe-trust-bundle.pem`, SPIFFE SAN. The metadata token request is diagnostic only. Prints PASS/FAIL and never shows secrets; always cleaned up. |
 | `collect_results.sh <scenario> [log]` | Extracts the JSON report from the captured `kubectl exec` output (default `.state/runner-<scenario>.log`) into `02-cost/results/<ts>_gke-<scenario>/`. |
 | `teardown_gateway.sh` | Deletes **only** resources that the lab scripts created. Requires `CONFIRM_TEARDOWN=yes`. |
 
@@ -248,11 +248,20 @@ iam.gke.io/inject-podcertificates: "true"
   2. the Pod has the injected `gke-workload-spiffe-credentials` volume, and it is mounted;
   3. the **live** Pod carries `spiffe-identity-type=agent-identity`, the expected
      `iam.gke.io/identity` and `inject-podcertificates=true`;
-  4. non-empty certificate **and** key files exist in the volume (only file names are
-     checked; contents are never printed);
-  5. if `openssl` is installed locally, the certificate's SAN contains
-     `spiffe://agents.global.proj-<PROJECT_NUMBER>.system.id.goog`. Only the **public**
-     certificate is read; the private key is never read.
+  4. the GKE Agent Identity credential files in `/var/run/secrets/workload-spiffe-credentials`
+     exist and are non-empty. There are **no** separate cert and key files:
+     - `x509.credential-bundle.private-key.pem` holds the X.509 certificate chain **and** the
+       Pod private key, combined;
+     - `<TRUST_DOMAIN>.spiffe-trust-bundle.pem` holds the trust/root CA bundle.
+
+     The script lists filenames with `ls -1` and checks existence and size with `test`.
+     Contents are never printed.
+  5. the SAN in the combined bundle contains
+     `URI:spiffe://agents.global.proj-<PROJECT_NUMBER>.system.id.goog/`. If the Pod has
+     `openssl`, it runs `openssl x509 -in <bundle> -noout -ext subjectAltName` there. Otherwise
+     the Pod emits **only the first CERTIFICATE block** (via `awk`) and local `openssl` parses
+     it. Only the SAN is printed; the private-key block is never printed or copied out of the
+     Pod.
 
   **Diagnostic only (never FAILs):** a direct metadata-server token request. It is reported as
   INFO/WARN because it is not required to prove the governed Agent Gateway egress path. The

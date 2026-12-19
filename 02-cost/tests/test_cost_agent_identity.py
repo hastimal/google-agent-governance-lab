@@ -121,29 +121,34 @@ def test_verify_wires_deployment_checks():
 # ---------------- Agent Identity runtime check (smoke Deployment) ----------------
 MNT = "/var/run/secrets/workload-spiffe-credentials"
 SPIFFE = "kube-api-access-x gke-workload-spiffe-credentials"
-FILES = f"{MNT}/certificates.pem\n{MNT}/private_key.pem\n{MNT}/ca_certificates.pem"
+TD = f"agents.global.proj-{PNUM}.system.id.goog"
+BUNDLE = "x509.credential-bundle.private-key.pem"
+TRUST = f"{TD}.spiffe-trust-bundle.pem"
 HAVE_OPENSSL = shutil.which("openssl") is not None
+needs_openssl = pytest.mark.skipif(not HAVE_OPENSSL, reason="openssl required")
 
 
-def _cert(tmp_path, trust_domain):
-    """Self-signed PUBLIC test cert with a SPIFFE URI SAN (key stays in tmp, never 'exec cat'-ed)."""
-    c = tmp_path / "cert.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                    "-keyout", str(tmp_path / "testkey.pem"), "-out", str(c), "-days", "1",
-                    "-subj", "/CN=t", "-addext",
+def _bundle(tmp_path, trust_domain=TD, name="bundle.pem"):
+    """Combined credential bundle like GKE Agent Identity: cert chain THEN private key."""
+    c, k = tmp_path / "c.pem", tmp_path / "k.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(k),
+                    "-out", str(c), "-days", "1", "-subj", "/CN=t", "-addext",
                     f"subjectAltName=URI:spiffe://{trust_domain}/ns/cost-lab/sa/cost-lab-agent"],
                    check=True, capture_output=True)
-    return c
+    b = tmp_path / name
+    b.write_text(c.read_text() + k.read_text())
+    c.unlink(); k.unlink()
+    return b
 
 
-def _smoke(tmp_path, volumes=SPIFFE, http="000", ready=True, ident=IDENT, files=FILES,
-           cert=None, inject="true", mnt=MNT):
-    cert = cert or (_cert(tmp_path, f"agents.global.proj-{PNUM}.system.id.goog")
-                    if HAVE_OPENSSL else None)
-    cert_cmd = f"cat {cert}" if cert else "true"
+def _smoke(tmp_path, volumes=SPIFFE, http="000", ready=True, ident=IDENT, inject="true",
+           mnt=MNT, bundle_state="present", trust_state="present", pod_openssl=False,
+           bundle_file=None):
+    bundle_file = bundle_file or (_bundle(tmp_path) if HAVE_OPENSSL else tmp_path / "none")
     (tmp_path / "gcloud").write_text("#!/bin/bash\ncase \"$*\" in *'auth list'*) echo t@x;; esac\n")
     (tmp_path / "kubectl").write_text(f"""#!/bin/bash
 echo "$*" >> {tmp_path}/kubectl.log
+state() {{ case "$1" in *{BUNDLE}) echo {bundle_state};; *{TRUST}) echo {trust_state};; *) echo missing;; esac; }}
 case "$*" in
   *"rollout status"*) {'exit 0' if ready else 'exit 1'};;
   *"get pods"*) echo cost-lab-metadata-smoke-abc;;
@@ -152,8 +157,14 @@ case "$*" in
   *"iam\\.gke\\.io/identity"*) echo '{ident}';;
   *"inject-podcertificates"*) echo '{inject}';;
   *"volumeMounts"*) echo '{mnt}';;
-  *"exec "*"find "*) printf '{files}\\n';;
-  *"exec "*" cat "*"certificates.pem"*) {cert_cmd};;
+  *"exec "*" ls -1 "*)
+    [ "{bundle_state}" != missing ] && echo {BUNDLE}; [ "{trust_state}" != missing ] && echo {TRUST}; exit 0;;
+  *"exec "*" test -e "*) [ "$(state "${{@: -1}}")" != missing ];;
+  *"exec "*" test -s "*) [ "$(state "${{@: -1}}")" = present ];;
+  *"exec "*"command -v openssl"*) {'exit 0' if pod_openssl else 'exit 1'};;
+  *"exec "*" openssl x509 -in "*) openssl x509 -in {bundle_file} -noout -ext subjectAltName;;
+  *"exec "*" awk "*)
+    while [ "$1" != awk ]; do shift; done; shift; awk "$1" {bundle_file};;
   *"exec "*"curl"*) printf '%s' '{http}';;
 esac
 """)
@@ -169,35 +180,42 @@ def _last_is_cleanup(calls):
     return calls.strip().splitlines()[-1].startswith("delete deployment cost-lab-metadata-smoke")
 
 
-def test_pass_even_when_metadata_token_fails(tmp_path):
+@needs_openssl
+def test_pass_with_bundles_and_metadata_000_is_diagnostic(tmp_path):
     r, calls = _smoke(tmp_path, http="000")
     assert r.returncode == 0 and r.stdout.strip().splitlines()[-1] == "PASS", r.stderr
-    assert "diagnostic only" in r.stderr and "NOT" in r.stderr
-    assert "gke-workload-spiffe-credentials present" in r.stderr
-    assert "certificate material present: certificates.pem" in r.stderr
+    assert f"credential bundle present and non-empty: {BUNDLE}" in r.stderr
+    assert f"trust bundle present and non-empty: {TRUST}" in r.stderr
+    assert f"URI:spiffe://{TD}/" in r.stderr
+    assert "diagnostic only" in r.stderr
+    assert f"ls -1 {MNT}" in calls and f"    {BUNDLE}" in r.stderr   # names-only listing
     assert _last_is_cleanup(calls)
 
 
-def test_pass_with_metadata_200_reports_diagnostic(tmp_path):
-    r, _ = _smoke(tmp_path, http="200")
-    assert r.returncode == 0 and "diagnostic: direct metadata token request returned HTTP 200" in r.stderr
+@needs_openssl
+def test_pass_with_in_pod_openssl(tmp_path):
+    r, calls = _smoke(tmp_path, pod_openssl=True, http="200")
+    assert r.returncode == 0 and "(in-Pod openssl)" in r.stderr
+    assert f"openssl x509 -in {MNT}/{BUNDLE} -noout -ext subjectAltName" in calls
+    assert "awk" not in calls
 
 
-@pytest.mark.skipif(not HAVE_OPENSSL, reason="openssl required")
-def test_san_trust_domain_checked(tmp_path):
+@needs_openssl
+def test_no_separate_cert_or_key_files_required(tmp_path):
     r, _ = _smoke(tmp_path)
-    assert f"SAN contains SPIFFE trust domain spiffe://agents.global.proj-{PNUM}.system.id.goog" in r.stderr
-    wrong = _cert(tmp_path, "agents.global.proj-999.system.id.goog")
-    r2, calls2 = _smoke(tmp_path, cert=wrong)
-    assert r2.returncode == 1 and "SAN does not contain" in r2.stderr and _last_is_cleanup(calls2)
+    assert r.returncode == 0
+    assert "certificate file" not in r.stderr and "private-key file" not in r.stderr
 
 
+@needs_openssl
 @pytest.mark.parametrize("kw,needle", [
+    ({"bundle_state": "missing"}, f"credential bundle {MNT}/{BUNDLE} missing"),
+    ({"bundle_state": "empty"}, f"credential bundle {MNT}/{BUNDLE} is empty"),
+    ({"trust_state": "missing"}, f"trust bundle {MNT}/{TRUST} missing"),
+    ({"trust_state": "empty"}, f"trust bundle {MNT}/{TRUST} is empty"),
     ({"volumes": "kube-api-access-x"}, "gke-workload-spiffe-credentials missing"),
     ({"ident": "spiffe://agents.global.proj-1.system.id.goog/*"}, "iam.gke.io/identity="),
     ({"inject": "false"}, "inject-podcertificates='false'"),
-    ({"files": f"{MNT}/ca_certificates.pem"}, "no non-empty private-key file"),
-    ({"files": f"{MNT}/private_key.pem"}, "no non-empty certificate file"),
     ({"mnt": ""}, "not mounted"),
     ({"ready": False}, "did not become Ready"),
 ])
@@ -208,12 +226,32 @@ def test_hard_failures(tmp_path, kw, needle):
     assert _last_is_cleanup(calls)
 
 
-def test_private_key_never_read_and_token_never_printed(tmp_path):
+@needs_openssl
+@pytest.mark.parametrize("pod_openssl", [False, True])
+def test_wrong_spiffe_san_fails(tmp_path, pod_openssl):
+    wrong = _bundle(tmp_path, "agents.global.proj-999.system.id.goog", "wrong.pem")
+    r, calls = _smoke(tmp_path, bundle_file=wrong, pod_openssl=pod_openssl)
+    assert r.returncode == 1 and "SAN does not contain" in r.stderr and _last_is_cleanup(calls)
+
+
+@needs_openssl
+def test_private_key_never_printed_or_copied_out(tmp_path):
     secret = "FAKE-ACCESS-TOKEN-1234-DO-NOT-LOG"
     r, calls = _smoke(tmp_path, http=secret)
     out = r.stdout + r.stderr
-    assert "FAKE-ACCESS" not in out
-    assert "PRIVATE KEY" not in out and "BEGIN" not in out
-    cats = [l for l in calls.splitlines() if " cat " in l]
-    assert all("private_key" not in l and "key.pem" not in l for l in cats)
     assert r.returncode == 0  # metadata result is diagnostic only
+    assert "FAKE-ACCESS" not in out and "PRIVATE KEY" not in out and "BEGIN" not in out
+    assert " cat " not in calls, "no file is ever cat-ed"
+
+
+@needs_openssl
+def test_awk_extraction_never_emits_private_key(tmp_path):
+    """The in-Pod awk used when the Pod lacks openssl must output only the first cert block."""
+    import re
+
+    script = (INFRA / "check_metadata_auth.sh").read_text()
+    prog = re.search(r"awk \\\n\s*'([^']+)'", script).group(1)
+    b = _bundle(tmp_path)
+    out = subprocess.run(["awk", prog, str(b)], capture_output=True, text=True).stdout
+    assert out.startswith("-----BEGIN CERTIFICATE-----") and out.rstrip().endswith("-----END CERTIFICATE-----")
+    assert "PRIVATE KEY" not in out

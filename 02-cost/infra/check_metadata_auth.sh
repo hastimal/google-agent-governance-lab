@@ -9,10 +9,13 @@
 #        iam.gke.io/spiffe-identity-type=agent-identity
 #        iam.gke.io/identity=spiffe://agents.global.proj-<PROJECT_NUMBER>.system.id.goog/*
 #        iam.gke.io/inject-podcertificates=true
-#   4. certificate AND key material exist (non-empty) in the injected volume
-#      (only file NAMES and sizes are checked; contents are never printed)
-#   5. if `openssl` is available locally: the certificate SAN contains the expected SPIFFE trust
-#      domain (the PUBLIC certificate is parsed; the private key is never read)
+#   4. the GKE Agent Identity credential files exist and are non-empty:
+#        x509.credential-bundle.private-key.pem  (X.509 chain + private key, combined)
+#        <TRUST_DOMAIN>.spiffe-trust-bundle.pem  (trust/root CA bundle)
+#      (only filenames are listed; contents are never printed)
+#   5. the certificate SAN in the combined bundle contains
+#      URI:spiffe://agents.global.proj-<PROJECT_NUMBER>.system.id.goog/
+#      (only the SAN is output; no private-key block is ever printed or copied out of the Pod)
 # Diagnostic only (never fails the check):
 #   6. a direct metadata-server token request; reported as INFO/WARN. It is not required to
 #      prove the governed Agent Gateway egress path. The token body is discarded in the Pod.
@@ -79,31 +82,46 @@ got_inject="$(ann 'iam\.gke\.io/inject-podcertificates')"
 [ "$got_inject" = true ] || fail_check "annotation iam.gke.io/inject-podcertificates='$got_inject' (want true)"
 ok "annotations: spiffe-identity-type=agent-identity, identity=$want_ident, inject-podcertificates=true"
 
-# 4. certificate + key material present (names/sizes only)
+# 4. GKE Agent Identity credential layout (filenames only; contents never printed)
+#    x509.credential-bundle.private-key.pem   = X.509 chain + Pod private key (combined)
+#    <TRUST_DOMAIN>.spiffe-trust-bundle.pem   = trust/root CA bundle
 mnt="$(kubectl get pod "$pod" -n "$K8S_NAMESPACE" \
   -o "jsonpath={.spec.containers[0].volumeMounts[?(@.name==\"$SPIFFE_VOLUME\")].mountPath}" 2>/dev/null || true)"
 [ -n "$mnt" ] || fail_check "volume $SPIFFE_VOLUME is not mounted into the container"
-# Lists names of non-empty files (incl. symlinked projected files); never reads contents.
-files="$(kubectl exec "$pod" -n "$K8S_NAMESPACE" -c smoke -- sh -c \
-  'find "$1" -maxdepth 3 \( -type f -o -type l \) 2>/dev/null | while read -r f; do [ -s "$f" ] && echo "$f"; done' \
-  _ "$mnt" 2>/dev/null || true)"
-cert="$(printf '%s\n' "$files" | grep -iE '(cert|crt|chain)' | grep -viE 'key' | head -1 || true)"
-key="$(printf '%s\n' "$files" | grep -iE 'key' | head -1 || true)"
-[ -n "$cert" ] || fail_check "no non-empty certificate file found under $mnt"
-[ -n "$key" ] || fail_check "no non-empty private-key file found under $mnt"
-ok "certificate material present: $(basename "$cert"); key material present: $(basename "$key") (contents not shown)"
+[ "$mnt" = "$SPIFFE_DIR" ] || warn "volume mounted at $mnt (expected $SPIFFE_DIR); using $mnt"
+bundle="$mnt/$CRED_BUNDLE_FILE"
+trust="$mnt/${TRUST_DOMAIN}.spiffe-trust-bundle.pem"
+echo "  files in $mnt (names only):" >&2
+kubectl exec "$pod" -n "$K8S_NAMESPACE" -c smoke -- ls -1 "$mnt" 2>/dev/null | sed 's/^/    /' >&2 || true
+exec_test() { kubectl exec "$pod" -n "$K8S_NAMESPACE" -c smoke -- test "$1" "$2" >/dev/null 2>&1; }
+exec_test -e "$bundle" || fail_check "credential bundle $bundle missing"
+exec_test -s "$bundle" || fail_check "credential bundle $bundle is empty"
+ok "credential bundle present and non-empty: $CRED_BUNDLE_FILE (cert chain + key; contents not shown)"
+exec_test -e "$trust" || fail_check "trust bundle $trust missing"
+exec_test -s "$trust" || fail_check "trust bundle $trust is empty"
+ok "trust bundle present and non-empty: ${TRUST_DOMAIN}.spiffe-trust-bundle.pem"
 
-# 5. optional SAN check on the PUBLIC certificate
-if command -v openssl >/dev/null 2>&1; then
-  san="$(kubectl exec "$pod" -n "$K8S_NAMESPACE" -c smoke -- cat "$cert" 2>/dev/null \
-    | openssl x509 -noout -ext subjectAltName 2>/dev/null || true)"
-  if printf '%s' "$san" | grep -q "spiffe://${TRUST_DOMAIN}"; then
-    ok "certificate SAN contains SPIFFE trust domain spiffe://${TRUST_DOMAIN}"
-  else
-    fail_check "certificate SAN does not contain spiffe://${TRUST_DOMAIN}"
-  fi
+# 5. SPIFFE SAN from the combined bundle. Only the SAN extension is output; the private key
+#    is never printed and never leaves the Pod:
+#    - openssl in the Pod: openssl x509 -in <bundle> -noout -ext subjectAltName
+#    - otherwise: the Pod emits ONLY the first CERTIFICATE block (awk), parsed by local openssl
+want_uri="URI:spiffe://${TRUST_DOMAIN}/"
+san=""; san_src=""
+if kubectl exec "$pod" -n "$K8S_NAMESPACE" -c smoke -- sh -c 'command -v openssl' >/dev/null 2>&1; then
+  san="$(kubectl exec "$pod" -n "$K8S_NAMESPACE" -c smoke -- openssl x509 -in "$bundle" \
+    -noout -ext subjectAltName 2>/dev/null || true)"; san_src="in-Pod openssl"
+elif command -v openssl >/dev/null 2>&1; then
+  san="$(kubectl exec "$pod" -n "$K8S_NAMESPACE" -c smoke -- awk \
+    '/-----BEGIN CERTIFICATE-----/{c=1} c{print} /-----END CERTIFICATE-----/{exit}' "$bundle" \
+    2>/dev/null | openssl x509 -noout -ext subjectAltName 2>/dev/null || true)"
+  san_src="first certificate block, local openssl"
+fi
+if [ -z "$san_src" ]; then
+  warn "openssl unavailable in the Pod and locally; SPIFFE SAN check skipped"
+elif printf '%s' "$san" | grep -qF "$want_uri"; then
+  ok "certificate SAN contains ${want_uri} ($san_src)"
 else
-  warn "openssl not installed locally; SAN trust-domain check skipped"
+  fail_check "certificate SAN does not contain ${want_uri} ($san_src)"
 fi
 
 # 6. diagnostic only: direct metadata token (body discarded in the Pod; digits only)
@@ -117,5 +135,5 @@ else
   echo "  required to prove the governed Agent Gateway egress path and does not fail this check." >&2
 fi
 
-ok "PASS: Agent Identity configured (Ready, $SPIFFE_VOLUME, annotations, cert/key material)"
+ok "PASS: Agent Identity configured (Ready, $SPIFFE_VOLUME, annotations, credential + trust bundles, SPIFFE SAN)"
 echo PASS

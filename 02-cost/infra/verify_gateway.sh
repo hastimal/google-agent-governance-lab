@@ -163,7 +163,7 @@ if gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null | grep
 else fail "no IAM binding for $(wi_principal)"; fi
 if [ "${VERIFY_METADATA_SMOKE:-no}" = yes ] && [ "${K8S_OK:-no}" = yes ]; then
   if "$INFRA_DIR/check_metadata_auth.sh" >/dev/null; then
-    pass "Agent Identity check: Ready, $SPIFFE_VOLUME, annotations, cert/key material (metadata token is diagnostic only)"
+    pass "Agent Identity check: Ready, $SPIFFE_VOLUME, annotations, credential + trust bundles, SPIFFE SAN (metadata token is diagnostic only)"
   else fail "Agent Identity check FAILED (run check_metadata_auth.sh for details)"; fi
 else
   warn "Agent Identity runtime check not run (creates a temporary Deployment; VERIFY_METADATA_SMOKE=yes or ./check_metadata_auth.sh)"
