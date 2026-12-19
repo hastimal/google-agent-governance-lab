@@ -124,8 +124,10 @@ else
   else fail "ambient CRDs not served: GKE ambient networking not enabled"; fi
 fi
 
-log "Benchmark Job placement + identity"
+log "Benchmark Job placement + Agent Identity"
 job_vars normal
+resolve_project_number
+pass "project number resolved: $PROJECT_NUMBER (Agent Identity domain agents.global.proj-$PROJECT_NUMBER.system.id.goog)"
 IMAGE="${IMAGE:-example.invalid/cost-lab:verify}"
 mkdir -p "$BUILD_DIR"
 render "$INFRA_DIR/cost_lab_job.yaml" "$BUILD_DIR/job-verify.yaml"
@@ -137,6 +139,12 @@ jmode="$(awk '/COST_LAB_GATEWAY_MODE/{getline; gsub(/[" ]|value:/,""); print; ex
 [ "$jsa" = "$K8S_SA" ] && pass "Job uses serviceAccount $jsa" || fail "Job serviceAccount '$jsa' != $K8S_SA"
 [ "$jmode" = regional_endpoint ] && pass "Job uses COST_LAB_GATEWAY_MODE=regional_endpoint" \
   || fail "Job gateway mode '$jmode' != regional_endpoint"
+probs="$(check_agent_identity_annotations "$BUILD_DIR/job-verify.yaml" pod_template)"
+if [ -z "$probs" ]; then
+  pass "Job pod template has Agent Identity annotations ($(expected_agent_identity), inject-podcertificates=true)"
+else
+  while IFS= read -r l; do [ -n "$l" ] && fail "Job Agent Identity: $l"; done <<< "$probs"
+fi
 if grep -qiE 'GOOGLE_API_KEY|api[_-]?key' "$BUILD_DIR/job-verify.yaml"; then
   fail "Job manifest references an API key"
 else pass "Job manifest contains no API key (uses Workload Identity / ADC)"; fi
@@ -149,6 +157,13 @@ rm -f "$BUILD_DIR/job-verify.yaml"
 if gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null | grep -qF "$(wi_principal)"; then
   pass "Workload Identity principal has an IAM binding (roles/aiplatform.user expected)"
 else fail "no IAM binding for $(wi_principal)"; fi
+if [ "${VERIFY_METADATA_SMOKE:-no}" = yes ] && [ "${K8S_OK:-no}" = yes ]; then
+  if "$INFRA_DIR/check_metadata_auth.sh" >/dev/null; then
+    pass "metadata-auth smoke: Agent Identity Pod obtained a metadata token (token not shown)"
+  else fail "metadata-auth smoke FAILED (run check_metadata_auth.sh for details)"; fi
+else
+  warn "metadata-auth smoke not run (creates a temporary Pod; VERIFY_METADATA_SMOKE=yes or ./check_metadata_auth.sh)"
+fi
 if [ -s "$IMAGE_FILE" ]; then pass "image recorded: $(cat "$IMAGE_FILE")"
 else warn "no image recorded yet; run build_and_push.sh"; fi
 

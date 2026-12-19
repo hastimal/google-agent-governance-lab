@@ -32,6 +32,7 @@ require_tools gcloud kubectl envsubst python3
 job_vars "$scenario"
 [ -n "$IMAGE" ] || die "no image; run build_and_push.sh first (or export IMAGE=...)"
 require_config
+resolve_project_number      # Agent Identity annotation needs the numeric project number
 gcloud container clusters get-credentials "$CLUSTER_NAME" --region="$REGION" \
   --project="$PROJECT_ID" >/dev/null
 mode="$(kubectl get namespace "$K8S_NAMESPACE" \

@@ -23,6 +23,8 @@ require_config
 validate_gateway_protocols      # before ANY gcloud mutation
 validate_enforcement_mode
 [ "$ENFORCEMENT_MODE" = lab ] && lab_mode_banner
+resolve_project_number          # Agent Identity preflight: SPIFFE id needs the project number
+ok "Agent Identity: $(expected_agent_identity)"
 print_config
 if [ "${ASSUME_YES:-}" != "yes" ]; then
   printf 'This creates billable resources (GKE, Secure Web Proxy). Continue? [y/N] '

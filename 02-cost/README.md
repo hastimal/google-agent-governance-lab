@@ -199,6 +199,14 @@ and not Google's.
 > its Gemini calls are plain REST
 > ([details](infra/README.md#about-the-protocols-field)).
 
+> [!NOTE]
+> The governed Job runs with **Agent Identity**
+> (`iam.gke.io/spiffe-identity-type: agent-identity`, a project-number SPIFFE identity, and
+> `iam.gke.io/inject-podcertificates: "true"`, because the workload calls Gemini directly with
+> metadata-server tokens). Without it, ambient Pods got connection resets from the metadata
+> server. Check with `02-cost/infra/check_metadata_auth.sh`, which prints PASS/FAIL only
+> ([details](infra/README.md#agent-identity-for-the-governed-workload)).
+
 **Governed path the scripts build:** GKE agent pod (ambient namespace `cost-lab`) → ambient
 egress (`GCPEgressPolicy`) → `GCPBackend` → Secure Web Proxy → self-managed Agent Gateway →
 token policies → Gemini.

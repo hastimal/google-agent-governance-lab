@@ -41,6 +41,11 @@ AMBIENT_LABEL="networking.gke.io/dataplane-mode"
 # token fetches fail ("Connection reset by peer"). Always excluded; not configurable.
 GKE_METADATA_CIDR="169.254.169.254/32"
 
+# Agent Identity for governed Agent Gateway workloads (Job + metadata smoke Pod)
+SMOKE_POD_NAME="${SMOKE_POD_NAME:-cost-lab-metadata-smoke}"
+SMOKE_IMAGE="${SMOKE_IMAGE:-curlimages/curl:8.11.1}"
+AGENT_IDENTITY_ANNOTATIONS="iam.gke.io/spiffe-identity-type iam.gke.io/identity iam.gke.io/inject-podcertificates"
+
 # GKE requirements for the Agent Gateway lab
 MIN_GKE_VERSION="${MIN_GKE_VERSION:-1.37.2-gke.1042000}"
 RELEASE_CHANNEL="${RELEASE_CHANNEL:-rapid}"
@@ -138,12 +143,14 @@ render() {
   export PROJECT_ID REGION NETWORK SUBNET CLUSTER_NAME SWP_NAME SWP_POLICY_NAME SWP_ADDRESS \
     GATEWAY_NAME K8S_NAMESPACE K8S_SA SWP_BACKEND_NAME EGRESS_POLICY_NAME EXCLUDE_CIDRS_YAML \
     AGENT_GATEWAY_PROTOCOLS_YAML JOB_NAME IMAGE COST_LAB_SCENARIO COST_LAB_SCENARIO_LABEL \
-    COST_LAB_MODEL COST_LAB_THINKING_LEVEL ENFORCEMENT_MODE NATIVE_TOKEN_POLICY_AVAILABLE
+    COST_LAB_MODEL COST_LAB_THINKING_LEVEL ENFORCEMENT_MODE NATIVE_TOKEN_POLICY_AVAILABLE \
+    PROJECT_NUMBER SMOKE_POD_NAME SMOKE_IMAGE
   envsubst '${PROJECT_ID} ${REGION} ${NETWORK} ${SUBNET} ${CLUSTER_NAME} ${SWP_NAME} \
 ${SWP_POLICY_NAME} ${SWP_ADDRESS} ${GATEWAY_NAME} ${K8S_NAMESPACE} ${K8S_SA} \
 ${SWP_BACKEND_NAME} ${EGRESS_POLICY_NAME} ${EXCLUDE_CIDRS_YAML} ${AGENT_GATEWAY_PROTOCOLS_YAML} \
 ${JOB_NAME} ${IMAGE} ${COST_LAB_SCENARIO} ${COST_LAB_SCENARIO_LABEL} ${COST_LAB_MODEL} \
-${COST_LAB_THINKING_LEVEL} ${ENFORCEMENT_MODE} ${NATIVE_TOKEN_POLICY_AVAILABLE}' < "$1" > "$2"
+${COST_LAB_THINKING_LEVEL} ${ENFORCEMENT_MODE} ${NATIVE_TOKEN_POLICY_AVAILABLE} ${PROJECT_NUMBER} \
+${SMOKE_POD_NAME} ${SMOKE_IMAGE}' < "$1" > "$2"
 }
 
 # ---- Agent Gateway protocol schema ---------------------------------------------------------
@@ -494,5 +501,38 @@ gateway_backed_by_swp() {
   num="$(project_number)"
   "$LAB_PYTHON" "$INFRA_DIR/swp_check.py" gateway-ref "$1" --project "$PROJECT_ID" \
     --region "$REGION" --swp "$SWP_NAME" ${num:+--project-number "$num"}
+}
+
+# ---- Agent Identity -------------------------------------------------------------------------
+# resolve_project_number: sets PROJECT_NUMBER (numeric) or dies; needed for the SPIFFE identity
+resolve_project_number() {
+  PROJECT_NUMBER="$(project_number)"
+  case "$PROJECT_NUMBER" in
+    ''|*[!0-9]*) die "could not resolve the numeric project number for $PROJECT_ID \
+(needed for the Agent Identity annotation); set PROJECT_NUMBER=...";;
+  esac
+}
+
+expected_agent_identity() {
+  echo "spiffe://agents.global.proj-${PROJECT_NUMBER}.system.id.goog/*"
+}
+
+# check_agent_identity_annotations <rendered manifest> <yaml path to annotations>:
+# prints one problem per line (empty = OK). Path: "pod_template" (Job) or "pod" (Pod).
+check_agent_identity_annotations() {
+  "$LAB_PYTHON" - "$1" "$2" "$(expected_agent_identity)" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+where, ident = sys.argv[2], sys.argv[3]
+meta = doc["spec"]["template"]["metadata"] if where == "pod_template" else doc["metadata"]
+ann = meta.get("annotations") or {}
+want = {"iam.gke.io/spiffe-identity-type": "agent-identity",
+        "iam.gke.io/identity": ident,
+        "iam.gke.io/inject-podcertificates": "true"}
+for k, v in want.items():
+    got = ann.get(k)
+    if got != v:
+        print(f"annotation {k}={got!r}, expected {v!r}")
+PY
 }
 

@@ -19,8 +19,14 @@ spec:
   template:
     metadata:
       annotations:
-        # Pod-level bypass of the GKE metadata server (Workload Identity / ADC), in addition to
-        # the 169.254.169.254/32 exclusion in the namespace GCPEgressPolicy.
+        # Agent Identity (required for governed Agent Gateway egress). The workload calls
+        # Google Cloud APIs directly with metadata-server tokens (ADC), so pod certificates
+        # must be injected too. PROJECT_NUMBER is resolved by the scripts (never hard-coded).
+        iam.gke.io/spiffe-identity-type: "agent-identity"
+        iam.gke.io/identity: "spiffe://agents.global.proj-${PROJECT_NUMBER}.system.id.goog/*"
+        iam.gke.io/inject-podcertificates: "true"
+        # Pod-level metadata bypass. Kept for now, but it did NOT fix the ambient-namespace
+        # metadata "connection reset" on its own; Agent Identity (above) is the actual fix.
         traffic.sidecar.istio.io/excludeOutboundIPRanges: "169.254.169.254/32"
       labels:
         lab: cost-lab

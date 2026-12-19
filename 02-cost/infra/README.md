@@ -28,6 +28,7 @@ flowchart LR
 | `build_and_push.sh` | Builds the `cost_lab` image (Cloud Build by default, or `BUILDER=docker`) and pushes it to Artifact Registry. |
 | `run_governed.sh <scenario>` | Runs the governed benchmark as a Job **inside the ambient namespace**, streams logs, collects results and prints the final status and verdict. |
 | `check_token_policy_access.sh` | Read-only probe of the Preview Token Management API (gcloud, then REST). Prints `AVAILABLE` / `UNAVAILABLE_METHOD` / `PERMISSION_DENIED` / `ERROR` (exit 0/3/4/5). Never switches the mode. |
+| `check_metadata_auth.sh` | Temporary Agent Identity Pod requests a metadata-server token. Prints only PASS/FAIL (the token is never shown or stored); the Pod is always cleaned up. |
 | `collect_results.sh <scenario> [log]` | Pulls the JSON report out of the Job logs into `02-cost/results/<ts>_gke-<scenario>/`. |
 | `teardown_gateway.sh` | Deletes **only** resources that the lab scripts created. Requires `CONFIRM_TEARDOWN=yes`. |
 
@@ -81,6 +82,7 @@ export PROJECT_ID=my-project            # REGION defaults to us-central1
 ```bash
 COST_LAB_ENFORCEMENT_MODE=native ./setup_gateway.sh
 ./verify_gateway.sh
+./check_metadata_auth.sh                 # PASS required before running the Job
 ./build_and_push.sh
 COST_LAB_ENFORCEMENT_MODE=native ./run_governed.sh normal
 # confirm attribution to cost-lab-normal (not Default), then:
@@ -91,6 +93,7 @@ ATTRIBUTION_CONFIRMED=yes COST_LAB_ENFORCEMENT_MODE=native ./run_governed.sh run
 ```bash
 COST_LAB_ENFORCEMENT_MODE=lab ./setup_gateway.sh
 COST_LAB_ENFORCEMENT_MODE=lab ./verify_gateway.sh
+./check_metadata_auth.sh                 # PASS required before running the Job
 ./build_and_push.sh
 COST_LAB_ENFORCEMENT_MODE=lab ./run_governed.sh normal
 COST_LAB_ENFORCEMENT_MODE=lab ./run_governed.sh repetitive
@@ -205,6 +208,38 @@ recorded in `infra/.state/created.txt`. Both directories are git-ignored.
 
 **On failure:** the script stops at the failing step and prints the line number. Fix the cause
 and re-run; completed steps are skipped.
+
+## Agent Identity for the governed workload
+Google's governed-egress documentation for Agent Gateway requires the workload to run with
+**Agent Identity**. Both the benchmark Job's pod template and the metadata smoke Pod carry:
+
+```yaml
+iam.gke.io/spiffe-identity-type: "agent-identity"
+iam.gke.io/identity: "spiffe://agents.global.proj-<PROJECT_NUMBER>.system.id.goog/*"
+iam.gke.io/inject-podcertificates: "true"
+```
+
+- **Why Agent Identity:** Agent Gateway governs agent traffic by workload identity. Without
+  an Agent Identity, ambient-enrolled Pods in this lab could not even reach the GKE metadata
+  server: requests to `169.254.169.254` were reset. The same request worked from a Pod
+  outside the ambient namespace, and the cluster's Workload Identity configuration and the
+  metadata server were both healthy.
+- **Why `inject-podcertificates: "true"`:** the cost-lab workload calls Google Cloud APIs
+  (Gemini on `aiplatform.googleapis.com`) **directly**, using metadata-server tokens through
+  ADC. In that case the docs require pod certificates to be injected.
+- **Project number:** `<PROJECT_NUMBER>` is resolved at runtime with
+  `gcloud projects describe` (or `PROJECT_NUMBER=`) and is never hard-coded. Setup, verify and
+  `run_governed.sh` stop early if it can't be resolved.
+- **Metadata bypass on its own was not enough:** `169.254.169.254/32` is excluded in the
+  `GCPEgressPolicy`, and the pod annotation `traffic.sidecar.istio.io/excludeOutboundIPRanges`
+  is kept for now, but neither fixed the reset by itself. Agent Identity is the actual fix.
+- **Verification:** `verify_gateway.sh` checks that all three annotations are rendered into the
+  Job with the expected SPIFFE identity.
+- **Smoke test:** `./check_metadata_auth.sh` (or `VERIFY_METADATA_SMOKE=yes ./verify_gateway.sh`)
+  creates a temporary Pod with service account `cost-lab-agent` and the same annotations,
+  requests a metadata token, and prints only **PASS/FAIL**. The token body is discarded inside
+  the Pod, only the HTTP status code reaches the logs, nothing is saved, and the Pod is always
+  deleted.
 
 ## About the `protocols` field
 - **Platform level:** Agent Gateway governs more than MCP, including general HTTP(S)/REST and
