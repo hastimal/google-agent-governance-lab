@@ -15,7 +15,7 @@ flowchart LR
 ```
 
 > [!WARNING]
-> - **Billable resources.** These scripts create a GKE Autopilot cluster and a Secure Web Proxy.
+> - **Billable resources.** These scripts create a small GKE Standard cluster (1 × e2-standard-2) and a Secure Web Proxy.
 >   Tear them down when you're done.
 > - **Preview APIs.** Agent Gateway (`gcloud beta`) and token management (`gcloud alpha`) are in
 >   Preview, and the scripts have **not yet been run end to end** against a real project.
@@ -46,7 +46,7 @@ flowchart LR
 | `NETWORK` | `cost-lab-vpc` | custom-mode VPC |
 | `SUBNET` / `SUBNET_RANGE` | `cost-lab-subnet` / `10.10.0.0/20` | GKE + SWP subnet |
 | `PROXY_SUBNET` / `PROXY_SUBNET_RANGE` | `cost-lab-proxy-only` / `10.10.16.0/23` | `REGIONAL_MANAGED_PROXY` subnet required by SWP |
-| `CLUSTER_NAME` | `cost-lab-cluster` | GKE Autopilot |
+| `CLUSTER_NAME` | `cost-lab-cluster` | GKE Standard (lab-safe shape below) |
 | `SWP_NAME` / `SWP_POLICY_NAME` / `SWP_ADDRESS` | `cost-lab-swp` / `cost-lab-swp-policy` / `10.10.0.100` | Secure Web Proxy |
 | `GATEWAY_NAME` | `cost-governance-gateway` | **self-managed** Agent Gateway |
 | `AGG_POLICY_NAME` / `BUDGET_POLICY_NAME` | `cost-lab-aggregation` / `cost-lab-budget` | token policies |
@@ -55,7 +55,11 @@ flowchart LR
 | `EGRESS_POLICY_NAME` | `cost-lab-egress` | `GCPEgressPolicy` using that backend |
 | `EXTRA_EXCLUDE_CIDRS` | — | extra internal CIDRs (space-separated) to keep off the proxy |
 | `MIN_GKE_VERSION` | `1.37.2-gke.1042000` | setup/verify **fail** below this version |
-| `RELEASE_CHANNEL` | `rapid` | used when creating the cluster; other channels only produce a warning |
+| `RELEASE_CHANNEL` | `rapid` | required; other channels count as incompatible |
+| `CLUSTER_VERSION` | — | optional exact version pin at create time |
+| `NODE_ZONE` / `MACHINE_TYPE` / `NUM_NODES` | `us-central1-a` / `e2-standard-2` / `1` | small, single-zone, to avoid quota issues |
+| `DISK_TYPE` / `DISK_SIZE_GB` | `pd-standard` / `50` | node boot disk |
+| `RECREATE_CLUSTER` / `REPLACE_WRONG_GATEWAY` | — | `yes` lets setup replace incompatible resources (see above) |
 | `AGENT_GATEWAY_PROTOCOLS` | `REST` | space-separated. Gemini is a REST call, so the lab doesn't depend on MCP (the API also supports gRPC and MCP) |
 | `AR_REPO` / `IMAGE_NAME` / `IMAGE_TAG` | `cost-lab` / `cost-lab` / git short SHA | Artifact Registry image |
 | `BUILDER` | `cloudbuild` | or `docker` |
@@ -63,23 +67,52 @@ flowchart LR
 | `ATTRIBUTION_CONFIRMED` | — | must be `yes` to run any scenario other than `normal` (see validation flow) |
 | `ASSUME_YES` | — | `yes` skips the confirmation prompt in setup |
 
-## Usage
-```bash
-export PROJECT_ID=my-project REGION=us-central1
-02-cost/infra/setup_gateway.sh
-02-cost/infra/verify_gateway.sh
+## Primary workflow
 
-# when finished
-CONFIRM_TEARDOWN=yes 02-cost/infra/teardown_gateway.sh
+```bash
+cd 02-cost/infra
+export PROJECT_ID=my-project            # REGION defaults to us-central1
+./setup_gateway.sh                      # builds the complete governed environment from scratch
+./verify_gateway.sh                     # read-only; must pass
+./build_and_push.sh                     # cost_lab image -> Artifact Registry
+./run_governed.sh normal                # first step of the validation flow (below)
 ```
+
+**One-command setup**, including repairing an existing incompatible cluster or gateway:
+
+```bash
+ASSUME_YES=yes RECREATE_CLUSTER=yes REPLACE_WRONG_GATEWAY=yes ./setup_gateway.sh
+```
+
+| Flag | Effect |
+|---|---|
+| `ASSUME_YES=yes` | skip the "billable resources" prompt |
+| `RECREATE_CLUSTER=yes` | if `CLUSTER_NAME` exists but is **incompatible**, delete it, wait until it's gone, recreate it with the lab configuration and reconnect kubectl. Without this flag setup **fails safely** and lists the problems. A compatible cluster is never touched. |
+| `REPLACE_WRONG_GATEWAY=yes` | if `GATEWAY_NAME` exists but is googleManaged or not backed by `SWP_NAME`, delete its token policies and the gateway, then recreate all three. Without this flag setup fails safely. |
+
+When you're done: `CONFIRM_TEARDOWN=yes ./teardown_gateway.sh`
 
 ## What `setup_gateway.sh` creates, in order
 1. **APIs:** compute, container, networkservices, networksecurity, certificatemanager,
    aiplatform, agentregistry, logging, monitoring.
 2. **VPC** `NETWORK`, subnet `SUBNET`, and proxy-only subnet `PROXY_SUBNET`.
-3. **GKE Autopilot** cluster `CLUSTER_NAME` in that subnet, on the **Rapid** channel, plus
-   `get-credentials`. Setup then **checks** that the control plane is ≥ `MIN_GKE_VERSION`
-   (fatal if lower) and that the channel is Rapid (warning if not).
+3. **GKE cluster** `CLUSTER_NAME`.
+   - **If it doesn't exist**, setup creates a deliberately small Standard cluster:
+     - `us-central1`, with nodes in `us-central1-a` only (`--node-locations`)
+     - Rapid channel
+     - 1 × `e2-standard-2`, `pd-standard` 50 GB disk
+     - Dataplane V2, **ambient networking** (`--enable-ambient-networking`), Gateway API
+       (standard), Fleet, and Workload Identity (`PROJECT_ID.svc.id.goog`)
+   - **If it exists**, setup validates:
+     - version ≥ `MIN_GKE_VERSION`
+     - Rapid channel
+     - Dataplane V2 (`ADVANCED_DATAPATH`)
+     - Workload Identity pool
+     - ambient networking, checked by whether the `GCPBackend` and `GCPEgressPolicy` CRDs are
+       served, because there is no reliable `describe` field for it
+   - **If it's incompatible**, setup fails, or recreates it with `RECREATE_CLUSTER=yes`.
+   - **After create or recreate**, all checks run again. If the Rapid default version is below
+     the minimum, set `CLUSTER_VERSION=...`.
 4. **SWP security policy** with a single allow rule for `host() == '<REGION>-aiplatform.googleapis.com'`.
    All other egress stays denied.
 5. **Secure Web Proxy** `SWP_NAME` (`SECURE_WEB_GATEWAY`, explicit routing, port 443).
@@ -121,6 +154,10 @@ and re-run; completed steps are skipped.
 
 ## Teardown safety
 - Without `CONFIRM_TEARDOWN=yes` the script refuses to run.
+- A cluster or gateway that setup **recreated** (via `RECREATE_CLUSTER` or
+  `REPLACE_WRONG_GATEWAY`) is recorded as lab-created, so teardown removes it. When a cluster
+  is recreated, the Kubernetes entries in the state file are dropped, because those objects
+  were deleted with the old cluster.
 - It deletes **only** resources listed in `infra/.state/created.txt`, in reverse dependency
   order. Anything that already existed when you ran setup is left alone.
 - Benchmark Jobs (labelled `app=cost-lab-benchmark,lab=cost-lab`) are always removed. The

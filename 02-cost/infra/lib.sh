@@ -34,6 +34,13 @@ AMBIENT_LABEL="networking.gke.io/dataplane-mode"
 # GKE requirements for the Agent Gateway lab
 MIN_GKE_VERSION="${MIN_GKE_VERSION:-1.37.2-gke.1042000}"
 RELEASE_CHANNEL="${RELEASE_CHANNEL:-rapid}"
+CLUSTER_VERSION="${CLUSTER_VERSION:-}"           # optional pin; empty = Rapid default
+# Lab-safe (small) cluster shape: 1 node, 1 zone
+NODE_ZONE="${NODE_ZONE:-${REGION}-a}"
+MACHINE_TYPE="${MACHINE_TYPE:-e2-standard-2}"
+NUM_NODES="${NUM_NODES:-1}"
+DISK_TYPE="${DISK_TYPE:-pd-standard}"
+DISK_SIZE_GB="${DISK_SIZE_GB:-50}"
 # Agent Gateway protocols (space-separated). Gemini traffic is REST; MCP not required.
 AGENT_GATEWAY_PROTOCOLS="${AGENT_GATEWAY_PROTOCOLS:-REST}"
 
@@ -87,6 +94,8 @@ print_config() {
   PROJECT_ID=$PROJECT_ID  REGION=$REGION
   NETWORK=$NETWORK  SUBNET=$SUBNET ($SUBNET_RANGE)  PROXY_SUBNET=$PROXY_SUBNET ($PROXY_SUBNET_RANGE)
   CLUSTER_NAME=$CLUSTER_NAME  SWP_NAME=$SWP_NAME  SWP_POLICY_NAME=$SWP_POLICY_NAME
+  CLUSTER: $MACHINE_TYPE x$NUM_NODES in $NODE_ZONE, $DISK_TYPE ${DISK_SIZE_GB}GB, $RELEASE_CHANNEL, GKE >= $MIN_GKE_VERSION
+  RECREATE_CLUSTER=${RECREATE_CLUSTER:-no}  REPLACE_WRONG_GATEWAY=${REPLACE_WRONG_GATEWAY:-no}
   GATEWAY_NAME=$GATEWAY_NAME  AGG_POLICY_NAME=$AGG_POLICY_NAME  BUDGET_POLICY_NAME=$BUDGET_POLICY_NAME
 EOF
 }
@@ -125,6 +134,74 @@ ver_ge() {
     for (i = 1; i <= n; i++) { xi = x[i] + 0; yi = y[i] + 0
       if (xi > yi) exit 0; if (xi < yi) exit 1 }
     exit 0 }'
+}
+
+# cluster_field <format-expr>: one value from `clusters describe`
+cluster_field() {
+  gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
+    --project="$PROJECT_ID" --format="value($1)" 2>/dev/null || true
+}
+
+# ambient_crds_served: 0 if GCPBackend + GCPEgressPolicy are served (needs kubectl creds)
+ambient_crds_served() {
+  local kinds
+  kinds="$(kubectl api-resources --api-group=networking.gke.io -o name 2>/dev/null || true)"
+  echo "$kinds" | grep -q '^gcpbackends\.' && echo "$kinds" | grep -q '^gcpegresspolicies\.'
+}
+
+# cluster_problems: print one line per incompatibility of the existing cluster (empty = OK).
+# Ambient networking has no reliable describe field, so it is checked via its CRDs.
+cluster_problems() {
+  local ver chan dp wi
+  ver="$(cluster_field currentMasterVersion)"
+  chan="$(cluster_field releaseChannel.channel | tr '[:upper:]' '[:lower:]')"
+  dp="$(cluster_field networkConfig.datapathProvider)"
+  wi="$(cluster_field workloadIdentityConfig.workloadPool)"
+  if [ -z "$ver" ] || ! ver_ge "$ver" "$MIN_GKE_VERSION"; then
+    echo "GKE version '${ver:-unknown}' < $MIN_GKE_VERSION"; fi
+  [ "$chan" = "$RELEASE_CHANNEL" ] || echo "release channel '${chan:-none}' != $RELEASE_CHANNEL"
+  [ "$dp" = ADVANCED_DATAPATH ] || echo "Dataplane V2 not enabled (datapathProvider='${dp:-legacy}')"
+  [ "$wi" = "${PROJECT_ID}.svc.id.goog" ] || echo "Workload Identity not enabled (workloadPool='${wi}')"
+  if gcloud container clusters get-credentials "$CLUSTER_NAME" --region="$REGION" \
+      --project="$PROJECT_ID" >/dev/null 2>&1; then
+    ambient_crds_served || echo "Ambient networking not enabled (GCPBackend/GCPEgressPolicy CRDs not served)"
+  else
+    echo "cannot get kubectl credentials for the cluster"
+  fi
+}
+
+# create_lab_cluster: small Standard cluster with everything the governed lab needs
+create_lab_cluster() {
+  local version_flag=""
+  [ -n "$CLUSTER_VERSION" ] && version_flag="--cluster-version=$CLUSTER_VERSION"
+  # shellcheck disable=SC2086
+  gcloud container clusters create "$CLUSTER_NAME" \
+    --project="$PROJECT_ID" --region="$REGION" --node-locations="$NODE_ZONE" \
+    --release-channel="$RELEASE_CHANNEL" $version_flag \
+    --machine-type="$MACHINE_TYPE" --num-nodes="$NUM_NODES" \
+    --disk-type="$DISK_TYPE" --disk-size="$DISK_SIZE_GB" \
+    --network="$NETWORK" --subnetwork="$SUBNET" --enable-ip-alias \
+    --enable-dataplane-v2 --enable-ambient-networking --gateway-api=standard \
+    --workload-pool="${PROJECT_ID}.svc.id.goog" --enable-fleet \
+    --labels=lab=cost-lab
+}
+
+# delete_cluster_and_wait: synchronous delete, then poll until it is really gone
+delete_cluster_and_wait() {
+  gcloud container clusters delete "$CLUSTER_NAME" --region="$REGION" \
+    --project="$PROJECT_ID" --quiet
+  local i=0
+  while exists container clusters describe "$CLUSTER_NAME" --region="$REGION"; do
+    i=$((i + 1)); [ "$i" -le 120 ] || die "cluster $CLUSTER_NAME still exists after 20 min"
+    sleep 10
+  done
+}
+
+# forget_k8s_state: Kubernetes objects vanish with their cluster
+forget_k8s_state() {
+  [ -f "$STATE_FILE" ] || return 0
+  grep -v '^k8s-' "$STATE_FILE" > "$STATE_FILE.tmp" || true
+  mv "$STATE_FILE.tmp" "$STATE_FILE"
 }
 
 # check_cluster_requirements: GKE version >= MIN_GKE_VERSION (fatal), release channel (warn)

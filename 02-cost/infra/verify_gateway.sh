@@ -44,7 +44,20 @@ chan="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
 if [ -n "$ver" ] && ver_ge "$ver" "$MIN_GKE_VERSION"; then pass "GKE version $ver >= $MIN_GKE_VERSION"
 else fail "GKE version '${ver:-unknown}' < required $MIN_GKE_VERSION"; fi
 if [ "$(echo "$chan" | tr '[:upper:]' '[:lower:]')" = "$RELEASE_CHANNEL" ]; then pass "release channel $chan"
-else warn "release channel '${chan:-none}' (${RELEASE_CHANNEL} preferred)"; fi
+else fail "release channel '${chan:-none}' != ${RELEASE_CHANNEL}"; fi
+dp="$(cluster_field networkConfig.datapathProvider)"
+[ "$dp" = ADVANCED_DATAPATH ] && pass "Dataplane V2 enabled" \
+  || fail "Dataplane V2 not enabled (datapathProvider='${dp:-legacy}')"
+wi="$(cluster_field workloadIdentityConfig.workloadPool)"
+[ "$wi" = "${PROJECT_ID}.svc.id.goog" ] && pass "Workload Identity pool $wi" \
+  || fail "Workload Identity not enabled (workloadPool='${wi}')"
+gwapi="$(cluster_field networkConfig.gatewayApiConfig.channel)"
+[ -n "$gwapi" ] && pass "Gateway API channel $gwapi" || warn "Gateway API not reported as enabled"
+fleet="$(cluster_field fleet.project)"
+[ -n "$fleet" ] && pass "Fleet membership (project $fleet)" || warn "cluster not registered to a fleet"
+nodes="$(gcloud container node-pools list --cluster="$CLUSTER_NAME" --region="$REGION" \
+  --project="$PROJECT_ID" --format='value(config.machineType,initialNodeCount,locations)' 2>/dev/null | head -1)"
+[ -n "$nodes" ] && pass "node pool: $nodes (lab default: $MACHINE_TYPE x$NUM_NODES in $NODE_ZONE)"
 if gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" --project="$PROJECT_ID" \
     --format='value(status)' 2>/dev/null | grep -qx RUNNING; then
   pass "cluster $CLUSTER_NAME is RUNNING in $REGION"

@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Provision the 02-cost Agent Gateway infrastructure, in dependency order:
-#   1 APIs -> 2 VPC/subnets -> 3 GKE -> 4 SWP policy/rule -> 5 SWP gateway
-#   -> 6 self-managed Agent Gateway -> 7 TokenAggregationPolicy -> 8 TokenBudgetPolicy
-#   -> 9 ambient namespace/SA -> 10 GCPBackend (SWP) -> 11 GCPEgressPolicy -> print .env values
-# Idempotent: existing resources are detected and skipped. Creates billable resources.
+# Create and prepare the COMPLETE governed 02-cost environment from scratch, in order:
+#   1 APIs -> 2 VPC/subnets -> 3 GKE cluster (create / validate / optionally recreate)
+#   -> 4 SWP policy/rule -> 5 SWP -> 6 self-managed Agent Gateway (optionally replace)
+#   -> 7 TokenAggregationPolicy -> 8 TokenBudgetPolicy -> 9 ambient namespace/SA
+#   -> 10 GCPBackend -> 11 GCPEgressPolicy -> 12 Workload Identity IAM
+# Idempotent: existing compatible resources are skipped. Creates billable resources.
+#
+# One-command setup:
+#   ASSUME_YES=yes RECREATE_CLUSTER=yes REPLACE_WRONG_GATEWAY=yes ./setup_gateway.sh
+#   RECREATE_CLUSTER=yes       delete + recreate an INCOMPATIBLE existing CLUSTER_NAME
+#   REPLACE_WRONG_GATEWAY=yes  delete + recreate an incompatible existing GATEWAY_NAME
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -44,17 +50,35 @@ else
   record_created "subnet:$PROXY_SUBNET"; ok "proxy-only subnet $PROXY_SUBNET"
 fi
 
-log "3. GKE Autopilot cluster"
+log "3. GKE cluster (Standard, 1 x ${MACHINE_TYPE} in ${NODE_ZONE}, Rapid, ambient)"
 if exists container clusters describe "$CLUSTER_NAME" --region="$REGION"; then
-  skip "cluster $CLUSTER_NAME"
+  problems="$(cluster_problems)"
+  if [ -z "$problems" ]; then
+    skip "cluster $CLUSTER_NAME (compatible)"
+  else
+    warn "cluster $CLUSTER_NAME is incompatible with the governed lab:"
+    printf '%s\n' "$problems" | sed 's/^/      - /' >&2
+    [ "${RECREATE_CLUSTER:-}" = yes ] || die "refusing to modify an existing cluster. \
+Re-run with RECREATE_CLUSTER=yes to DELETE and recreate $CLUSTER_NAME (all workloads in it are lost)."
+    warn "RECREATE_CLUSTER=yes: deleting $CLUSTER_NAME in $REGION and waiting for deletion"
+    delete_cluster_and_wait
+    forget_k8s_state
+    ok "deleted $CLUSTER_NAME"
+    create_lab_cluster
+    record_created "cluster:$CLUSTER_NAME"; ok "recreated cluster $CLUSTER_NAME"
+  fi
 else
-  gcloud container clusters create-auto "$CLUSTER_NAME" --region="$REGION" \
-    --release-channel="$RELEASE_CHANNEL" \
-    --network="$NETWORK" --subnetwork="$SUBNET" --labels=lab=cost-lab --project="$PROJECT_ID"
+  create_lab_cluster
   record_created "cluster:$CLUSTER_NAME"; ok "cluster $CLUSTER_NAME"
 fi
 gcloud container clusters get-credentials "$CLUSTER_NAME" --region="$REGION" --project="$PROJECT_ID"
-check_cluster_requirements
+problems="$(cluster_problems)"
+if [ -n "$problems" ]; then
+  printf '%s\n' "$problems" | sed 's/^/      - /' >&2
+  die "cluster $CLUSTER_NAME is still incompatible after create (Rapid default below \
+$MIN_GKE_VERSION? set CLUSTER_VERSION=..., or check that ambient networking is available)"
+fi
+ok "cluster compatible: version >= $MIN_GKE_VERSION, $RELEASE_CHANNEL, Dataplane V2, Workload Identity, ambient"
 
 log "4. Secure Web Proxy policy + allow rule"
 render "$MANIFEST_DIR/swp_policy.yaml" "$BUILD_DIR/swp_policy.yaml"
@@ -92,17 +116,42 @@ render_protocols() {
 }
 render_protocols
 render "$MANIFEST_DIR/agent_gateway.yaml" "$BUILD_DIR/agent_gateway.yaml"
-if exists beta network-services agent-gateways describe "$GATEWAY_NAME" --location="$REGION"; then
-  if gcloud beta network-services agent-gateways describe "$GATEWAY_NAME" --location="$REGION" \
-      --project="$PROJECT_ID" --format=json | grep -q '"googleManaged"'; then
-    die "Agent Gateway $GATEWAY_NAME exists but is googleManaged; token policies need a \
-selfManaged gateway. Use a different GATEWAY_NAME or delete it first."
-  fi
-  skip "Agent Gateway $GATEWAY_NAME"
-else
+import_gateway() {
   gcloud beta network-services agent-gateways import "$GATEWAY_NAME" \
     --source="$BUILD_DIR/agent_gateway.yaml" --location="$REGION" --project="$PROJECT_ID"
-  record_created "agent-gateway:$GATEWAY_NAME"; ok "Agent Gateway $GATEWAY_NAME (selfManaged)"
+  record_created "agent-gateway:$GATEWAY_NAME"; ok "Agent Gateway $GATEWAY_NAME (selfManaged -> $SWP_NAME)"
+}
+if exists beta network-services agent-gateways describe "$GATEWAY_NAME" --location="$REGION"; then
+  gw_json="$(gcloud beta network-services agent-gateways describe "$GATEWAY_NAME" \
+    --location="$REGION" --project="$PROJECT_ID" --format=json)"
+  gw_problem=""
+  if printf '%s' "$gw_json" | grep -q '"googleManaged"'; then
+    gw_problem="it is googleManaged (token policies need selfManaged)"
+  elif ! printf '%s' "$gw_json" | grep -q "locations/${REGION}/gateways/${SWP_NAME}"; then
+    gw_problem="it is not backed by Secure Web Proxy $SWP_NAME"
+  fi
+  if [ -z "$gw_problem" ]; then
+    skip "Agent Gateway $GATEWAY_NAME (selfManaged -> $SWP_NAME)"
+  else
+    [ "${REPLACE_WRONG_GATEWAY:-}" = yes ] || die "Agent Gateway $GATEWAY_NAME exists but \
+$gw_problem. Re-run with REPLACE_WRONG_GATEWAY=yes to delete and recreate it, or use another GATEWAY_NAME."
+    warn "REPLACE_WRONG_GATEWAY=yes: $GATEWAY_NAME $gw_problem; replacing it"
+    # Policies attached to the gateway must go first; steps 7-8 re-import them.
+    for pol in token-budget-policies:"$BUDGET_POLICY_NAME" \
+               token-aggregation-policies:"$AGG_POLICY_NAME"; do
+      if exists alpha network-security "${pol%%:*}" describe "${pol#*:}" --location="$REGION"; then
+        gcloud alpha network-security "${pol%%:*}" delete "${pol#*:}" --location="$REGION" \
+          --project="$PROJECT_ID" --quiet
+        ok "deleted ${pol%%:*}/${pol#*:} (re-imported below)"
+      fi
+    done
+    gcloud beta network-services agent-gateways delete "$GATEWAY_NAME" --location="$REGION" \
+      --project="$PROJECT_ID" --quiet
+    ok "deleted incompatible Agent Gateway $GATEWAY_NAME"
+    import_gateway
+  fi
+else
+  import_gateway
 fi
 
 log "7. TokenAggregationPolicy (must exist before the budget policy)"

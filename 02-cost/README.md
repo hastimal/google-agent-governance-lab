@@ -125,7 +125,10 @@ GKE ≥ `1.37.2-gke.1042000` on the Rapid channel with ambient networking. Defau
 
 ```bash
 export PROJECT_ID=my-project REGION=us-central1
-02-cost/infra/setup_gateway.sh       # APIs -> VPC -> GKE (version/channel checked) -> SWP
+# one command, from scratch (also repairs an incompatible existing cluster/gateway):
+#   ASSUME_YES=yes RECREATE_CLUSTER=yes REPLACE_WRONG_GATEWAY=yes 02-cost/infra/setup_gateway.sh
+02-cost/infra/setup_gateway.sh       # APIs -> VPC -> GKE (created/validated: Rapid, >= 1.37.2-gke.1042000,
+                                     #   1x e2-standard-2, Dataplane V2, ambient, WI, Fleet) -> SWP
                                      #   -> self-managed Agent Gateway -> token policies
                                      #   -> ambient namespace -> GCPBackend -> GCPEgressPolicy
                                      #   -> Workload Identity IAM (idempotent)
