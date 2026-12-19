@@ -205,8 +205,9 @@ token policies → Gemini.
 
 Things to keep in mind:
 - **Only pods in the ambient namespace are governed.** `run_governed.sh` handles this. A local
-  `python -m cost_lab --mode governed` run goes straight to Google and is **not** governed ([details](infra/README.md#governed-egress-path)). Internal
-  Service, Pod and VPC CIDRs are excluded from the proxy.
+  `python -m cost_lab --mode governed` run goes straight to Google and is **not** governed ([details](infra/README.md#governed-egress-path)). The GKE
+  metadata server (`169.254.169.254/32`, required by Workload Identity on Dataplane V2) and
+  internal Service, Pod and VPC CIDRs are excluded from the proxy.
 - **Agent-to-Anywhere is default-deny.** The SWP allow rule only permits
   `<REGION>-aiplatform.googleapis.com`.
 - **Token-group selection.** In both modes the client sends

@@ -36,6 +36,10 @@ SWP_BACKEND_NAME="${SWP_BACKEND_NAME:-cost-lab-swp-backend}"
 EGRESS_POLICY_NAME="${EGRESS_POLICY_NAME:-cost-lab-egress}"
 EXTRA_EXCLUDE_CIDRS="${EXTRA_EXCLUDE_CIDRS:-}"   # space-separated extra internal CIDRs
 AMBIENT_LABEL="networking.gke.io/dataplane-mode"
+# GKE metadata server. Workload Identity Federation for GKE (ADC in the pod) talks to it at
+# 169.254.169.254; on Dataplane V2 + ambient egress it MUST bypass the SWP redirection or
+# token fetches fail ("Connection reset by peer"). Always excluded; not configurable.
+GKE_METADATA_CIDR="169.254.169.254/32"
 
 # GKE requirements for the Agent Gateway lab
 MIN_GKE_VERSION="${MIN_GKE_VERSION:-1.37.2-gke.1042000}"
@@ -342,7 +346,7 @@ build_exclude_cidrs() {
   pods="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
     --project="$PROJECT_ID" --format='value(clusterIpv4Cidr)')"
   [ -n "$svc" ] || die "could not read servicesIpv4Cidr for cluster $CLUSTER_NAME"
-  all="$svc $pods $SUBNET_RANGE $PROXY_SUBNET_RANGE $EXTRA_EXCLUDE_CIDRS"
+  all="$GKE_METADATA_CIDR $svc $pods $SUBNET_RANGE $PROXY_SUBNET_RANGE $EXTRA_EXCLUDE_CIDRS"
   EXCLUDE_CIDRS=""; EXCLUDE_CIDRS_YAML=""
   for c in $all; do
     case " $EXCLUDE_CIDRS " in *" $c "*) continue;; esac

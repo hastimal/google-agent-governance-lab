@@ -108,9 +108,9 @@ else
     else fail "GCPEgressPolicy proxyRef is '$ref', expected GCPBackend/$SWP_BACKEND_NAME"; fi
     excl="$(kubectl get gcpegresspolicy "$EGRESS_POLICY_NAME" -n "$K8S_NAMESPACE" \
       -o 'jsonpath={.spec.to.excludeCIDRRanges[*]}' 2>/dev/null || true)"
-    svc="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
-      --project="$PROJECT_ID" --format='value(servicesIpv4Cidr)' 2>/dev/null || true)"
-    for c in $svc $SUBNET_RANGE; do
+    svc="$(cluster_field servicesIpv4Cidr)"; pods="$(cluster_field clusterIpv4Cidr)"
+    # metadata server first: Workload Identity (ADC) breaks if it is redirected to the SWP
+    for c in $GKE_METADATA_CIDR $svc $pods $SUBNET_RANGE $PROXY_SUBNET_RANGE; do
       case " $excl " in *" $c "*) pass "excluded from proxy: $c";;
         *) fail "internal CIDR $c not in excludeCIDRRanges";; esac
     done

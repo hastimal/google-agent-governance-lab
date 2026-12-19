@@ -181,6 +181,10 @@ When you're done: `CONFIRM_TEARDOWN=yes ./teardown_gateway.sh`
     The script stops if the SWP doesn't exist yet.
 11. **`GCPEgressPolicy`** `EGRESS_POLICY_NAME` with `proxyRef` set to that `GCPBackend`.
     `excludeCIDRRanges` is filled in automatically with:
+    - **`169.254.169.254/32`, the GKE metadata server (always).** Workload Identity Federation
+      for GKE on Dataplane V2 requires it to bypass governed external egress. Without this
+      exclusion, ADC token requests from the pod are redirected to the SWP and fail with
+      `Connection reset by peer`.
     - the cluster **Service CIDR** (`gcloud container clusters describe --format='value(servicesIpv4Cidr)'`)
     - the cluster Pod CIDR
     - `SUBNET_RANGE` and `PROXY_SUBNET_RANGE`
@@ -278,7 +282,8 @@ Agent Gateway (token policies) → Gemini.
   Job in `K8S_NAMESPACE` with `serviceAccountName: K8S_SA`, `COST_LAB_GATEWAY_MODE=regional_endpoint`
   and `COST_LAB_GATEWAY_REGION=<REGION>`. Running `python -m cost_lab` on your laptop goes
   straight to Google and is **not** governed.
-- **Internal traffic stays off the proxy.** Service, Pod and VPC CIDRs are excluded, so
+- **Internal traffic stays off the proxy.** The GKE metadata server (`169.254.169.254/32`,
+  required by Workload Identity) and the Service, Pod and VPC CIDRs are excluded, so
   in-cluster DNS, services and metadata traffic are unaffected. Add more ranges with
   `EXTRA_EXCLUDE_CIDRS` if you have peered networks.
 - **Agent-to-Anywhere is default-deny.** The SWP rule only allows
