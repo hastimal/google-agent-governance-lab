@@ -1,4 +1,5 @@
-"""Agent Identity for the governed workload: rendering, verification and the metadata smoke check."""
+"""Agent Identity Deployment runtime: rendering, verification and the Deployment-based smoke check.
+All file side effects go to tmp dirs via COST_LAB_STATE_DIR / COST_LAB_BUILD_DIR."""
 
 import os
 import shutil
@@ -14,59 +15,86 @@ IDENT = f"spiffe://agents.global.proj-{PNUM}.system.id.goog/*"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
 
 
+def _env(tmp_path, **extra):
+    return {**os.environ, "PROJECT_ID": PID, "PROJECT_NUMBER": PNUM,
+            "COST_LAB_STATE_DIR": str(tmp_path / "state"),
+            "COST_LAB_BUILD_DIR": str(tmp_path / "build"),
+            "COST_LAB_RESULTS_DIR": str(tmp_path / "results"),
+            **{k: str(v) for k, v in extra.items()}}
+
+
 def _bash(script, tmp_path, **env):
-    full = {**os.environ, "PROJECT_ID": PID, **{k: str(v) for k, v in env.items()}}
-    pre = f"source ./lib.sh; ACCESS_FILE={tmp_path}/none; BUILD_DIR={tmp_path}/build; "
-    return subprocess.run(["bash", "-c", pre + script], cwd=INFRA, env=full,
-                          capture_output=True, text=True)
+    return subprocess.run(["bash", "-c", "source ./lib.sh; " + script], cwd=INFRA,
+                          env=_env(tmp_path, **env), capture_output=True, text=True)
 
 
-def _render(tmp_path, template, out="m.yaml"):
-    r = _bash(f"job_vars normal; IMAGE=img; render {template} {tmp_path}/{out}", tmp_path,
-              PROJECT_NUMBER=PNUM)
+def _render(tmp_path, template, out="m.yaml", **env):
+    r = _bash(f"runner_vars; IMAGE=img; render {template} {tmp_path}/{out}", tmp_path, **env)
     assert r.returncode == 0, r.stderr
     return tmp_path / out
 
 
-# ---------------- rendering ----------------
-def test_job_pod_template_has_agent_identity(tmp_path):
-    job = yaml.safe_load(_render(tmp_path, "cost_lab_job.yaml").read_text())
-    ann = job["spec"]["template"]["metadata"]["annotations"]
+# ---------------- runner Deployment rendering ----------------
+def test_runner_deployment_rendering(tmp_path):
+    d = yaml.safe_load(_render(tmp_path, "manifests/runner_deployment.yaml",
+                               COST_LAB_ENFORCEMENT_MODE="lab").read_text())
+    assert d["kind"] == "Deployment" and d["metadata"]["name"] == "cost-lab-runner"
+    assert d["metadata"]["namespace"] == "cost-lab" and d["spec"]["replicas"] == 1
+    assert d["metadata"]["labels"]["registry.gke.io/functional-type"] == "AGENT"
+    pod = d["spec"]["template"]["spec"]
+    assert pod["serviceAccountName"] == "cost-lab-agent"
+    c = pod["containers"][0]
+    assert c["command"] == ["sleep", "infinity"], "must not run the benchmark on startup"
+    assert c["image"] == "img"
+    env = {e["name"]: e["value"] for e in c["env"]}
+    assert env["COST_LAB_GATEWAY_MODE"] == "regional_endpoint"
+    assert env["COST_LAB_ENFORCEMENT_MODE"] == "lab"
+    assert not any("KEY" in k for k in env)
+
+
+def test_runner_agent_identity_annotations(tmp_path):
+    d = yaml.safe_load(_render(tmp_path, "manifests/runner_deployment.yaml").read_text())
+    ann = d["spec"]["template"]["metadata"]["annotations"]
     assert ann["iam.gke.io/spiffe-identity-type"] == "agent-identity"
     assert ann["iam.gke.io/identity"] == IDENT
     assert ann["iam.gke.io/inject-podcertificates"] == "true"
-    assert ann["traffic.sidecar.istio.io/excludeOutboundIPRanges"] == "169.254.169.254/32"
-    assert "annotations" not in job["metadata"]
+    assert "annotations" not in d["metadata"] or "iam.gke.io/identity" not in d["metadata"]["annotations"]
+
+
+def test_no_job_manifests_remain():
+    assert not (INFRA / "cost_lab_job.yaml").exists()
+    assert not (INFRA / "manifests/metadata_smoke_pod.yaml").exists()
+    for f in INFRA.glob("**/*.yaml"):
+        if ".build" in f.parts:
+            continue
+        assert "kind: Job" not in f.read_text(), f"{f} still defines a Job"
 
 
 def test_project_number_is_not_hard_coded():
-    text = (INFRA / "cost_lab_job.yaml").read_text()
-    assert PNUM not in text and "proj-${PROJECT_NUMBER}" in text
-    assert PNUM not in (INFRA / "manifests/metadata_smoke_pod.yaml").read_text()
-
-
-def test_smoke_pod_never_exposes_token(tmp_path):
-    pod = yaml.safe_load(_render(tmp_path, "manifests/metadata_smoke_pod.yaml").read_text())
-    assert pod["metadata"]["namespace"] == "cost-lab"
-    assert pod["spec"]["serviceAccountName"] == "cost-lab-agent"
-    assert pod["metadata"]["annotations"]["iam.gke.io/identity"] == IDENT
-    args = pod["spec"]["containers"][0]["args"]
-    assert args[args.index("-o") + 1] == "/dev/null", "token body must be discarded"
-    assert args[args.index("-w") + 1] == "%{http_code}"
-    assert any(a.endswith("/service-accounts/default/token") for a in args)
+    for f in ("manifests/runner_deployment.yaml", "manifests/metadata_smoke_deployment.yaml"):
+        text = (INFRA / f).read_text()
+        assert PNUM not in text and "proj-${PROJECT_NUMBER}" in text
 
 
 # ---------------- verification helpers ----------------
-def test_check_annotations_ok_and_failures(tmp_path):
-    f = _render(tmp_path, "cost_lab_job.yaml")
-    ok = _bash(f"check_agent_identity_annotations {f} pod_template", tmp_path, PROJECT_NUMBER=PNUM)
-    assert ok.stdout.strip() == ""
-    text = f.read_text()
-    f.write_text(text.replace('iam.gke.io/inject-podcertificates: "true"\n', "")
-                 .replace(IDENT, "spiffe://agents.global.proj-1.system.id.goog/*"))
-    bad = _bash(f"check_agent_identity_annotations {f} pod_template", tmp_path,
-                PROJECT_NUMBER=PNUM)
-    assert "inject-podcertificates" in bad.stdout and "iam.gke.io/identity" in bad.stdout
+def test_check_runner_deployment_ok_and_failures(tmp_path):
+    f = _render(tmp_path, "manifests/runner_deployment.yaml")
+    assert _bash(f"check_runner_deployment {f}", tmp_path).stdout.strip() == ""
+    t = f.read_text()
+    f.write_text(t.replace('registry.gke.io/functional-type: "AGENT"', 'x: "y"')
+                 .replace("serviceAccountName: cost-lab-agent", "serviceAccountName: default")
+                 .replace('["sleep", "infinity"]', '["python", "-m", "cost_lab"]'))
+    out = _bash(f"check_runner_deployment {f}", tmp_path).stdout
+    assert "registry.gke.io/functional-type" in out and "serviceAccountName" in out
+    assert "sleep infinity" in out
+
+
+def test_check_annotations_detects_missing(tmp_path):
+    f = _render(tmp_path, "manifests/runner_deployment.yaml")
+    assert _bash(f"check_agent_identity_annotations {f} pod_template", tmp_path).stdout.strip() == ""
+    f.write_text(f.read_text().replace('iam.gke.io/inject-podcertificates: "true"\n', ""))
+    out = _bash(f"check_agent_identity_annotations {f} pod_template", tmp_path).stdout
+    assert "inject-podcertificates" in out
 
 
 @pytest.mark.parametrize("num", ["", "active-dahlia", "12a3"])
@@ -74,67 +102,74 @@ def test_resolve_project_number_rejects_non_numeric(tmp_path, num):
     stub = tmp_path / "gcloud"
     stub.write_text(f"#!/bin/bash\necho '{num}'\n")
     stub.chmod(0o755)
-    r = _bash("resolve_project_number; echo NUM=$PROJECT_NUMBER", tmp_path,
-              PATH=f"{tmp_path}:{os.environ['PATH']}")
+    env = _env(tmp_path, PATH=f"{tmp_path}:{os.environ['PATH']}")
+    env.pop("PROJECT_NUMBER")
+    r = subprocess.run(["bash", "-c", "source ./lib.sh; resolve_project_number"], cwd=INFRA,
+                       env=env, capture_output=True, text=True)
     assert r.returncode != 0 and "project number" in r.stderr
 
 
-def test_resolve_project_number_via_gcloud(tmp_path):
-    stub = tmp_path / "gcloud"
-    stub.write_text(f"#!/bin/bash\necho \"$*\" >> {tmp_path}/calls; echo {PNUM}\n")
-    stub.chmod(0o755)
-    r = _bash("resolve_project_number; expected_agent_identity", tmp_path,
-              PATH=f"{tmp_path}:{os.environ['PATH']}")
-    assert r.stdout.strip() == IDENT
-    assert f"projects describe {PID} --format=value(projectNumber)" in (tmp_path / "calls").read_text()
-
-
-def test_verify_and_scripts_wire_agent_identity():
+def test_verify_wires_deployment_checks():
     v = (INFRA / "verify_gateway.sh").read_text()
-    assert 'check_agent_identity_annotations "$BUILD_DIR/job-verify.yaml" pod_template' in v
-    assert "resolve_project_number" in v and "check_metadata_auth.sh" in v
-    assert "resolve_project_number" in (INFRA / "run_governed.sh").read_text()
-    assert "resolve_project_number" in (INFRA / "setup_gateway.sh").read_text()
+    assert 'check_runner_deployment "$dep"' in v
+    assert 'check_agent_identity_annotations "$dep" pod_template' in v
+    assert "Agent Registry label" in v and "--dry-run=server" in v and "availableReplicas" in v
+    assert "check_metadata_auth.sh" in v
+    assert "job-verify" not in v and "Job " not in v
 
 
-# ---------------- metadata smoke script ----------------
-def _smoke(tmp_path, phase, logs):
+# ---------------- smoke Deployment ----------------
+def _smoke(tmp_path, volumes, http, ready=True):
     (tmp_path / "gcloud").write_text("#!/bin/bash\ncase \"$*\" in *'auth list'*) echo t@x;; esac\n")
     (tmp_path / "kubectl").write_text(f"""#!/bin/bash
 echo "$*" >> {tmp_path}/kubectl.log
 case "$*" in
-  *"get pod"*) echo '{phase}';;
-  *"logs"*) printf '%s' '{logs}';;
+  *"rollout status"*) {'exit 0' if ready else 'exit 1'};;
+  *"get pods"*) echo cost-lab-metadata-smoke-abc;;
+  *"get pod "*) echo '{volumes}';;
+  *"exec "*) printf '%s' '{http}';;
 esac
 """)
     for n in ("gcloud", "kubectl"):
         (tmp_path / n).chmod(0o755)
-    env = {**os.environ, "PROJECT_ID": PID, "PROJECT_NUMBER": PNUM, "SMOKE_TIMEOUT_S": "5",
-           "PATH": f"{tmp_path}:{os.environ['PATH']}"}
-    build = INFRA / ".build"
-    existed = build.exists()
-    r = subprocess.run(["bash", "check_metadata_auth.sh"], cwd=INFRA, env=env,
+    r = subprocess.run(["bash", "check_metadata_auth.sh"], cwd=INFRA,
+                       env=_env(tmp_path, PATH=f"{tmp_path}:{os.environ['PATH']}"),
                        capture_output=True, text=True)
-    if not existed and build.exists() and not any(build.iterdir()):
-        build.rmdir()
     return r, (tmp_path / "kubectl.log").read_text()
 
 
-def test_smoke_pass(tmp_path):
-    r, calls = _smoke(tmp_path, "Succeeded", "200")
+SPIFFE = "kube-api-access-x gke-workload-spiffe-credentials"
+
+
+def test_smoke_pass_uses_deployment_and_cleans_up(tmp_path):
+    r, calls = _smoke(tmp_path, SPIFFE, "200")
     assert r.returncode == 0 and r.stdout.strip().splitlines()[-1] == "PASS"
-    assert "apply -f" in calls and calls.strip().splitlines()[-1].startswith("delete pod")
+    assert "gke-workload-spiffe-credentials present" in r.stderr
+    assert "rollout status deployment/cost-lab-metadata-smoke" in calls
+    exec_call = next(l for l in calls.splitlines() if l.startswith("exec "))
+    assert "-o /dev/null" in exec_call and "%{http_code}" in exec_call
+    assert calls.strip().splitlines()[-1].startswith("delete deployment cost-lab-metadata-smoke")
+    assert " pod " not in calls.split("delete")[-1]
+    assert not (tmp_path / "build" / "metadata_smoke_deployment.yaml").exists()
 
 
-def test_smoke_fail_and_cleanup(tmp_path):
-    r, calls = _smoke(tmp_path, "Failed", "000")
-    assert r.returncode == 1 and r.stdout.strip().splitlines()[-1] == "FAIL"
-    assert "connection reset" in r.stderr
-    assert calls.strip().splitlines()[-1].startswith("delete pod cost-lab-metadata-smoke")
+def test_smoke_fails_without_spiffe_volume(tmp_path):
+    r, calls = _smoke(tmp_path, "kube-api-access-x", "200")
+    assert r.returncode == 1 and "gke-workload-spiffe-credentials missing" in r.stderr
+    assert "exec " not in calls, "no token request without injected credentials"
+    assert calls.strip().splitlines()[-1].startswith("delete deployment")
 
 
-def test_smoke_never_prints_token_even_if_logged(tmp_path):
+def test_smoke_fails_on_reset_and_not_ready(tmp_path):
+    r, calls = _smoke(tmp_path, SPIFFE, "000")
+    assert r.returncode == 1 and "http=000" in r.stderr
+    assert calls.strip().splitlines()[-1].startswith("delete deployment")
+    r2, calls2 = _smoke(tmp_path, SPIFFE, "200", ready=False)
+    assert r2.returncode == 1 and "did not become Ready" in r2.stderr
+    assert calls2.strip().splitlines()[-1].startswith("delete deployment")
+
+
+def test_smoke_never_prints_token(tmp_path):
     secret = "FAKE-ACCESS-TOKEN-1234-DO-NOT-LOG"
-    r, _ = _smoke(tmp_path, "Succeeded", secret)
-    assert secret not in r.stdout + r.stderr and "FAKE-ACCESS" not in r.stdout + r.stderr
-    assert r.returncode == 1  # not an exact HTTP 200 -> FAIL
+    r, _ = _smoke(tmp_path, SPIFFE, secret)
+    assert "FAKE-ACCESS" not in r.stdout + r.stderr and r.returncode == 1

@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# Metadata-auth smoke check for the governed workload identity.
+# Metadata-auth smoke check for the governed workload identity (Deployment-based).
 #
-# Creates a temporary Pod in the ambient namespace using service account K8S_SA and the SAME
-# Agent Identity annotations as the governed Job, asks the GKE metadata server for an access
-# token, and reports only PASS/FAIL. The token body is discarded inside the Pod (curl -o
-# /dev/null); only the HTTP status code reaches the logs. Nothing is persisted. The Pod is
-# always deleted (trap), even on failure or Ctrl-C.
+# Creates a temporary Deployment in the ambient namespace using service account K8S_SA and the
+# SAME Agent Identity annotations as the runner, waits until Ready, then checks:
+#   1. the injected `gke-workload-spiffe-credentials` volume exists on the Pod
+#   2. a metadata-server token request returns HTTP 200
+# The token request runs via `kubectl exec curl -o /dev/null -w %{http_code}`: the token body
+# is discarded inside the Pod and only the 3-digit status code is returned. Nothing is logged
+# or persisted. The Deployment is always deleted (trap), even on failure or Ctrl-C.
 #
 # Exit: 0 PASS, 1 FAIL.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 
-TIMEOUT_S="${SMOKE_TIMEOUT_S:-180}"
+READY_TIMEOUT="${SMOKE_READY_TIMEOUT:-180s}"
+TOKEN_URL="http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token"
 require_tools gcloud kubectl envsubst
 require_config
 resolve_project_number
@@ -20,38 +23,48 @@ gcloud container clusters get-credentials "$CLUSTER_NAME" --region="$REGION" \
   --project="$PROJECT_ID" >/dev/null 2>&1 || die "cannot get credentials for $CLUSTER_NAME"
 
 mkdir -p "$BUILD_DIR"
-manifest="$BUILD_DIR/metadata_smoke_pod.yaml"
-render "$MANIFEST_DIR/metadata_smoke_pod.yaml" "$manifest"
-probs="$(check_agent_identity_annotations "$manifest" pod)"
-[ -z "$probs" ] || die "smoke Pod manifest is missing Agent Identity annotations: $probs"
+manifest="$BUILD_DIR/metadata_smoke_deployment.yaml"
+render "$MANIFEST_DIR/metadata_smoke_deployment.yaml" "$manifest"
+probs="$(check_agent_identity_annotations "$manifest" pod_template)"
+[ -z "$probs" ] || die "smoke Deployment is missing Agent Identity annotations: $probs"
 
 cleanup() {
-  kubectl delete pod "$SMOKE_POD_NAME" -n "$K8S_NAMESPACE" --ignore-not-found \
+  kubectl delete deployment "$SMOKE_DEPLOYMENT_NAME" -n "$K8S_NAMESPACE" --ignore-not-found \
     --wait=false >/dev/null 2>&1 || true
   rm -f "$manifest"
 }
 trap cleanup EXIT
 
-log "Metadata-auth smoke: $K8S_NAMESPACE/$SMOKE_POD_NAME (sa=$K8S_SA, $(expected_agent_identity))"
-kubectl delete pod "$SMOKE_POD_NAME" -n "$K8S_NAMESPACE" --ignore-not-found --wait=true >/dev/null
+fail_smoke() {
+  warn "FAIL: $1"
+  echo "  Hints: http=000 / connection reset in an ambient namespace usually means Agent Identity" >&2
+  echo "  or pod certificates were not applied (check the $SPIFFE_VOLUME volume)." >&2
+  echo FAIL
+  exit 1
+}
+
+log "Metadata-auth smoke: deployment $K8S_NAMESPACE/$SMOKE_DEPLOYMENT_NAME (sa=$K8S_SA, $(expected_agent_identity))"
 kubectl apply -f "$manifest" >/dev/null
+kubectl rollout status "deployment/$SMOKE_DEPLOYMENT_NAME" -n "$K8S_NAMESPACE" \
+  --timeout="$READY_TIMEOUT" >/dev/null 2>&1 || fail_smoke "smoke Deployment did not become Ready"
+pod="$(kubectl get pods -n "$K8S_NAMESPACE" -l app=cost-lab-metadata-smoke \
+  -o jsonpath='{range .items[?(@.status.containerStatuses[0].ready==true)]}{.metadata.name}{"\n"}{end}' \
+  2>/dev/null | head -1)"
+[ -n "$pod" ] || fail_smoke "no Ready smoke Pod"
 
-phase=""; deadline=$(( $(date +%s) + TIMEOUT_S ))
-while [ "$(date +%s)" -lt "$deadline" ]; do
-  phase="$(kubectl get pod "$SMOKE_POD_NAME" -n "$K8S_NAMESPACE" -o 'jsonpath={.status.phase}' 2>/dev/null || true)"
-  case "$phase" in Succeeded|Failed) break;; esac
-  sleep 3
-done
+vols="$(kubectl get pod "$pod" -n "$K8S_NAMESPACE" -o 'jsonpath={.spec.volumes[*].name}' 2>/dev/null || true)"
+case " $vols " in
+  *" $SPIFFE_VOLUME "*) ok "injected volume $SPIFFE_VOLUME present";;
+  *) fail_smoke "injected volume $SPIFFE_VOLUME missing (Agent Identity/pod certificates not applied)";;
+esac
 
-# Only the HTTP status code is ever logged by the Pod; still, never echo raw logs.
-code="$(kubectl logs "$SMOKE_POD_NAME" -n "$K8S_NAMESPACE" 2>/dev/null | tr -cd '0-9' | tail -c 3 || true)"
-if [ "$phase" = Succeeded ] && [ "$code" = 200 ]; then
+# Body -> /dev/null inside the Pod; keep only digits; never echo raw output.
+code="$(kubectl exec "$pod" -n "$K8S_NAMESPACE" -c smoke -- curl -sS -o /dev/null \
+  -w '%{http_code}' --max-time 20 -H 'Metadata-Flavor: Google' "$TOKEN_URL" 2>/dev/null \
+  | tr -cd '0-9' | tail -c 3 || true)"
+if [ "$code" = 200 ]; then
   ok "PASS: metadata server issued a token to the Agent Identity workload (HTTP 200; token not shown)"
   echo PASS
   exit 0
 fi
-warn "FAIL: metadata token request did not succeed (pod phase=${phase:-unknown}, http=${code:-none})"
-echo "  Hints: connection reset (http=000) in an ambient namespace usually means the Pod lacks" >&2
-echo "  Agent Identity / pod certificates; check annotations and that the cluster supports them." >&2
-echo FAIL
-exit 1
+fail_smoke "metadata token request returned http=${code:-none}"

@@ -185,8 +185,12 @@ COST_LAB_ENFORCEMENT_MODE=lab 02-cost/infra/run_governed.sh runaway
 > validated, while token-budget enforcement was reproduced by the lab controller because the
 > Preview Token Management API was unavailable to the project."*
 
-The governed benchmark runs as a Kubernetes Job (`infra/cost_lab_job.yaml`) in namespace
-`cost-lab` with service account `cost-lab-agent`. It authenticates with Workload Identity
+The governed benchmark runs **inside a long-running Deployment**, `cost-lab-runner`
+(`infra/manifests/runner_deployment.yaml`, one replica, idle with `sleep infinity`), in namespace
+`cost-lab` with service account `cost-lab-agent`. `run_governed.sh` executes each scenario with
+`kubectl exec … python -m cost_lab run --mode governed --scenario <s> --emit-json`, passing the
+enforcement mode explicitly. `run_governed.sh all` runs normal → repetitive → retry_loop →
+runaway in order. No Kubernetes Job is created. It authenticates with Workload Identity
 (ADC), has no API keys, and uses `COST_LAB_GATEWAY_MODE=regional_endpoint`. In **native** mode only `blocked_by_budget`
 with `enforced_by=agent_gateway` (HTTP 429) counts as Agent Gateway enforcement. In **lab**
 mode the equivalent result is `enforced_by=lab_budget_controller`, which is lab enforcement
@@ -200,7 +204,7 @@ and not Google's.
 > ([details](infra/README.md#about-the-protocols-field)).
 
 > [!NOTE]
-> The governed Job runs with **Agent Identity**
+> The governed runner Deployment runs with **Agent Identity**
 > (`iam.gke.io/spiffe-identity-type: agent-identity`, a project-number SPIFFE identity, and
 > `iam.gke.io/inject-podcertificates: "true"`, because the workload calls Gemini directly with
 > metadata-server tokens). Without it, ambient Pods got connection resets from the metadata

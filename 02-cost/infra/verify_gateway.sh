@@ -124,36 +124,40 @@ else
   else fail "ambient CRDs not served: GKE ambient networking not enabled"; fi
 fi
 
-log "Benchmark Job placement + Agent Identity"
-job_vars normal
+log "Runner Deployment (rendering, Agent Identity, Agent Registry label)"
+runner_vars
 resolve_project_number
 pass "project number resolved: $PROJECT_NUMBER (Agent Identity domain agents.global.proj-$PROJECT_NUMBER.system.id.goog)"
 IMAGE="${IMAGE:-example.invalid/cost-lab:verify}"
 mkdir -p "$BUILD_DIR"
-render "$INFRA_DIR/cost_lab_job.yaml" "$BUILD_DIR/job-verify.yaml"
-jns="$(awk '/^metadata:/{m=1} m&&/namespace:/{print $2; exit}' "$BUILD_DIR/job-verify.yaml")"
-jsa="$(awk '/serviceAccountName:/{print $2; exit}' "$BUILD_DIR/job-verify.yaml")"
-jmode="$(awk '/COST_LAB_GATEWAY_MODE/{getline; gsub(/[" ]|value:/,""); print; exit}' "$BUILD_DIR/job-verify.yaml")"
-[ "$jns" = "$K8S_NAMESPACE" ] && pass "Job renders into namespace $jns" \
-  || fail "Job namespace '$jns' != $K8S_NAMESPACE (would NOT be governed)"
-[ "$jsa" = "$K8S_SA" ] && pass "Job uses serviceAccount $jsa" || fail "Job serviceAccount '$jsa' != $K8S_SA"
-[ "$jmode" = regional_endpoint ] && pass "Job uses COST_LAB_GATEWAY_MODE=regional_endpoint" \
-  || fail "Job gateway mode '$jmode' != regional_endpoint"
-probs="$(check_agent_identity_annotations "$BUILD_DIR/job-verify.yaml" pod_template)"
+dep="$BUILD_DIR/runner-verify.yaml"
+render "$MANIFEST_DIR/runner_deployment.yaml" "$dep"
+probs="$(check_runner_deployment "$dep")"
 if [ -z "$probs" ]; then
-  pass "Job pod template has Agent Identity annotations ($(expected_agent_identity), inject-podcertificates=true)"
+  pass "runner Deployment $RUNNER_NAME renders correctly: namespace $K8S_NAMESPACE, serviceAccount $K8S_SA, replicas 1, idle (sleep infinity), regional_endpoint, no API key"
+  pass "Agent Registry label $AGENT_REGISTRY_LABEL=AGENT present"
 else
-  while IFS= read -r l; do [ -n "$l" ] && fail "Job Agent Identity: $l"; done <<< "$probs"
+  while IFS= read -r l; do [ -n "$l" ] && fail "runner Deployment: $l"; done <<< "$probs"
 fi
-if grep -qiE 'GOOGLE_API_KEY|api[_-]?key' "$BUILD_DIR/job-verify.yaml"; then
-  fail "Job manifest references an API key"
-else pass "Job manifest contains no API key (uses Workload Identity / ADC)"; fi
+probs="$(check_agent_identity_annotations "$dep" pod_template)"
+if [ -z "$probs" ]; then
+  pass "runner pod template has Agent Identity annotations ($(expected_agent_identity), inject-podcertificates=true)"
+else
+  while IFS= read -r l; do [ -n "$l" ] && fail "runner Agent Identity: $l"; done <<< "$probs"
+fi
 if [ "${K8S_OK:-no}" = yes ]; then
-  if kubectl apply --dry-run=server -f "$BUILD_DIR/job-verify.yaml" >/dev/null 2>&1; then
-    pass "server-side dry-run: Job is admissible in $K8S_NAMESPACE"
-  else fail "server-side dry-run of the Job failed in $K8S_NAMESPACE"; fi
+  if kubectl apply --dry-run=server -f "$dep" >/dev/null 2>&1; then
+    pass "server-side dry-run: runner Deployment is admissible in ambient namespace $K8S_NAMESPACE"
+  else fail "server-side dry-run of the runner Deployment failed in $K8S_NAMESPACE"; fi
+  if kubectl get deployment "$RUNNER_NAME" -n "$K8S_NAMESPACE" >/dev/null 2>&1; then
+    avail="$(kubectl get deployment "$RUNNER_NAME" -n "$K8S_NAMESPACE" -o 'jsonpath={.status.availableReplicas}' 2>/dev/null || true)"
+    if [ "${avail:-0}" -ge 1 ] 2>/dev/null; then pass "runner Deployment $RUNNER_NAME is Ready ($avail available)"
+    else fail "runner Deployment $RUNNER_NAME exists but is not Ready (kubectl describe deploy $RUNNER_NAME -n $K8S_NAMESPACE)"; fi
+  else
+    warn "runner Deployment not created yet (run_governed.sh applies it and waits for Ready)"
+  fi
 fi
-rm -f "$BUILD_DIR/job-verify.yaml"
+rm -f "$dep"
 if gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null | grep -qF "$(wi_principal)"; then
   pass "Workload Identity principal has an IAM binding (roles/aiplatform.user expected)"
 else fail "no IAM binding for $(wi_principal)"; fi

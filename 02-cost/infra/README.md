@@ -26,10 +26,10 @@ flowchart LR
 | `setup_gateway.sh` | Creates everything in dependency order. Idempotent: resources that already exist are skipped. |
 | `verify_gateway.sh` | Read-only checks; exits non-zero if anything is missing or misconfigured. |
 | `build_and_push.sh` | Builds the `cost_lab` image (Cloud Build by default, or `BUILDER=docker`) and pushes it to Artifact Registry. |
-| `run_governed.sh <scenario>` | Runs the governed benchmark as a Job **inside the ambient namespace**, streams logs, collects results and prints the final status and verdict. |
+| `run_governed.sh <scenario\|all>` | Applies the `cost-lab-runner` Deployment, waits until it's Ready, runs the benchmark **inside its Pod** with `kubectl exec` (scenario and mode passed explicitly), collects results and prints status and verdict. `all` runs the four scenarios in order. No Job is created. |
 | `check_token_policy_access.sh` | Read-only probe of the Preview Token Management API (gcloud, then REST). Prints `AVAILABLE` / `UNAVAILABLE_METHOD` / `PERMISSION_DENIED` / `ERROR` (exit 0/3/4/5). Never switches the mode. |
 | `check_metadata_auth.sh` | Temporary Agent Identity Pod requests a metadata-server token. Prints only PASS/FAIL (the token is never shown or stored); the Pod is always cleaned up. |
-| `collect_results.sh <scenario> [log]` | Pulls the JSON report out of the Job logs into `02-cost/results/<ts>_gke-<scenario>/`. |
+| `collect_results.sh <scenario> [log]` | Extracts the JSON report from the captured `kubectl exec` output (default `.state/runner-<scenario>.log`) into `02-cost/results/<ts>_gke-<scenario>/`. |
 | `teardown_gateway.sh` | Deletes **only** resources that the lab scripts created. Requires `CONFIRM_TEARDOWN=yes`. |
 
 ## Prerequisites
@@ -65,7 +65,7 @@ flowchart LR
 | `AGENT_GATEWAY_PROTOCOLS` | `MCP` | value of the gateway resource's `protocols` field. Checked against the **installed gcloud schema** before anything is created (see below) |
 | `AR_REPO` / `IMAGE_NAME` / `IMAGE_TAG` | `cost-lab` / `cost-lab` / git short SHA | Artifact Registry image |
 | `BUILDER` | `cloudbuild` | or `docker` |
-| `COST_LAB_MODEL` / `COST_LAB_THINKING_LEVEL` | `gemini-3.8-flash` / `LOW` | passed to the Job |
+| `COST_LAB_MODEL` / `COST_LAB_THINKING_LEVEL` | `gemini-3.8-flash` / `LOW` | set on the runner Deployment |
 | `COST_LAB_ENFORCEMENT_MODE` | `native` | `native` or `lab` (see [Enforcement modes](#enforcement-modes-cost_lab_enforcement_modenativelab)) |
 | `ATTRIBUTION_CONFIRMED` | — | **native only:** must be `yes` to run any scenario other than `normal` |
 | `ASSUME_YES` | — | `yes` skips the confirmation prompt in setup |
@@ -82,7 +82,7 @@ export PROJECT_ID=my-project            # REGION defaults to us-central1
 ```bash
 COST_LAB_ENFORCEMENT_MODE=native ./setup_gateway.sh
 ./verify_gateway.sh
-./check_metadata_auth.sh                 # PASS required before running the Job
+./check_metadata_auth.sh                 # PASS required before running the benchmark
 ./build_and_push.sh
 COST_LAB_ENFORCEMENT_MODE=native ./run_governed.sh normal
 # confirm attribution to cost-lab-normal (not Default), then:
@@ -93,7 +93,7 @@ ATTRIBUTION_CONFIRMED=yes COST_LAB_ENFORCEMENT_MODE=native ./run_governed.sh run
 ```bash
 COST_LAB_ENFORCEMENT_MODE=lab ./setup_gateway.sh
 COST_LAB_ENFORCEMENT_MODE=lab ./verify_gateway.sh
-./check_metadata_auth.sh                 # PASS required before running the Job
+./check_metadata_auth.sh                 # PASS required before running the benchmark
 ./build_and_push.sh
 COST_LAB_ENFORCEMENT_MODE=lab ./run_governed.sh normal
 COST_LAB_ENFORCEMENT_MODE=lab ./run_governed.sh repetitive
@@ -211,7 +211,7 @@ and re-run; completed steps are skipped.
 
 ## Agent Identity for the governed workload
 Google's governed-egress documentation for Agent Gateway requires the workload to run with
-**Agent Identity**. Both the benchmark Job's pod template and the metadata smoke Pod carry:
+**Agent Identity**. The pod templates of the runner Deployment and the metadata smoke Deployment both carry:
 
 ```yaml
 iam.gke.io/spiffe-identity-type: "agent-identity"
@@ -234,12 +234,34 @@ iam.gke.io/inject-podcertificates: "true"
   `GCPEgressPolicy`, and the pod annotation `traffic.sidecar.istio.io/excludeOutboundIPRanges`
   is kept for now, but neither fixed the reset by itself. Agent Identity is the actual fix.
 - **Verification:** `verify_gateway.sh` checks that all three annotations are rendered into the
-  Job with the expected SPIFFE identity.
+  runner Deployment's pod template with the expected SPIFFE identity.
 - **Smoke test:** `./check_metadata_auth.sh` (or `VERIFY_METADATA_SMOKE=yes ./verify_gateway.sh`)
-  creates a temporary Pod with service account `cost-lab-agent` and the same annotations,
-  requests a metadata token, and prints only **PASS/FAIL**. The token body is discarded inside
-  the Pod, only the HTTP status code reaches the logs, nothing is saved, and the Pod is always
-  deleted.
+  creates a temporary **Deployment** with service account `cost-lab-agent` and the same
+  annotations, waits until it's Ready, and checks two things:
+  1. the injected `gke-workload-spiffe-credentials` volume is present;
+  2. a metadata token request via `kubectl exec curl -o /dev/null -w %{http_code}` returns 200.
+
+  It prints only **PASS/FAIL**. The token body is discarded inside the Pod and only the 3-digit
+  status code is returned. Nothing is logged or saved, and the Deployment is always deleted.
+
+## Runner Deployment
+Google's Agent Gateway examples and Agent Registry's automatic registration are built around
+**Deployment**-based agent workloads. With Agent Identity annotations, a Job still got metadata
+connection resets. The governed benchmark therefore runs from `cost-lab-runner`:
+
+- **Shape:** `apps/v1` Deployment, `replicas: 1`, `strategy: Recreate` (never two runners on
+  one token pool), `serviceAccountName: cost-lab-agent`, the same image, the ambient namespace,
+  and the Agent Identity annotations on the pod template.
+- **Idle on start:** the container runs `sleep infinity`. The benchmark **never** runs on
+  startup, only through `run_governed.sh` → `kubectl exec`.
+- **Agent Registry:** the Deployment has the label `registry.gke.io/functional-type: "AGENT"`.
+  An agent-card annotation is **intentionally omitted**. The runner exposes no A2A/HTTP endpoint
+  for a card to describe, and the experiment must not depend on Preview registration behaviour.
+- **Hardening:** `runAsNonRoot`, a read-only root filesystem with an `emptyDir` `/tmp`, and all
+  capabilities dropped.
+- **Network path** (unchanged): runner Pod → ambient networking → `GCPEgressPolicy` →
+  `GCPBackend` → Secure Web Proxy → self-managed Agent Gateway → Gemini. Lab and native
+  enforcement behave exactly as before.
 
 ## About the `protocols` field
 - **Platform level:** Agent Gateway governs more than MCP, including general HTTP(S)/REST and
@@ -301,7 +323,7 @@ Preview access or check the release notes, then re-run setup. Completed steps ar
   were deleted with the old cluster.
 - It deletes **only** resources listed in `infra/.state/created.txt`, in reverse dependency
   order. Anything that already existed when you ran setup is left alone.
-- Benchmark Jobs (labelled `app=cost-lab-benchmark,lab=cost-lab`) are always removed. The
+- The runner and smoke Deployments (labelled `lab=cost-lab`) are always removed. The
   Workload Identity IAM binding and the Artifact Registry repo are removed only if a lab script
   created them.
 - Kubernetes resources (`GCPEgressPolicy`, then `GCPBackend`, then the namespace) are deleted
@@ -313,8 +335,8 @@ The scripts wire the whole chain. Traffic from **pods in the `cost-lab` namespac
 pod → ambient dataplane → `GCPEgressPolicy` → `GCPBackend` → Secure Web Proxy → self-managed
 Agent Gateway (token policies) → Gemini.
 
-- **Only pods in that namespace are governed.** `run_governed.sh` runs the benchmark as a
-  Job in `K8S_NAMESPACE` with `serviceAccountName: K8S_SA`, `COST_LAB_GATEWAY_MODE=regional_endpoint`
+- **Only pods in that namespace are governed.** `run_governed.sh` runs the benchmark inside the
+  `cost-lab-runner` Deployment in `K8S_NAMESPACE` with `serviceAccountName: K8S_SA`, `COST_LAB_GATEWAY_MODE=regional_endpoint`
   and `COST_LAB_GATEWAY_REGION=<REGION>`. Running `python -m cost_lab` on your laptop goes
   straight to Google and is **not** governed.
 - **Internal traffic stays off the proxy.** The GKE metadata server (`169.254.169.254/32`,
@@ -364,8 +386,8 @@ export PROJECT_ID=my-project REGION=us-central1
 | `completed` (non-normal) | No block happened. Not enforcement |
 
 Results: `02-cost/results/<UTC>_gke-<scenario>/` contains `summary.json`, `steps.csv`,
-`steps.jsonl` and `job.log` (git-ignored). Re-collect at any time with
-`collect_results.sh <scenario>` while the Job still exists (TTL 24h).
+`steps.jsonl` and `runner.log` (git-ignored). The raw `kubectl exec` output is also kept in
+`.state/runner-<scenario>.log`. Re-collect it at any time with `collect_results.sh <scenario>`.
 
 ## Container image
 - `02-cost/Dockerfile` (build context: repository root) installs only
@@ -373,8 +395,9 @@ Results: `02-cost/results/<UTC>_gke-<scenario>/` contains `summary.json`, `steps
   `shared/` and `02-cost/cost_lab|data|policies`, and runs as **non-root UID 10001**.
 - `/.dockerignore` excludes `.env*`, credential and key files, `.git`, `.venv`, results and
   local state, so no secrets end up in the image.
-- Job hardening: `runAsNonRoot`, read-only root filesystem with an `emptyDir` `/tmp`, all
-  capabilities dropped, and `backoffLimit: 0`, because a retry would spend the token pool again.
+- Runner hardening: see [Runner Deployment](#runner-deployment). A scenario is executed
+  exactly once per `run_governed.sh` call and never retried automatically, because a retry
+  would spend the token pool again.
 
 ## Manifests (`manifests/`)
 | File | Resource |
@@ -386,7 +409,8 @@ Results: `02-cost/results/<UTC>_gke-<scenario>/` contains `summary.json`, `steps
 | `k8s_agent.yaml` | Namespace (ambient-enabled) and ServiceAccount |
 | `swp_backend.yaml` | `GCPBackend` → regional Secure Web Proxy |
 | `egress_policy.yaml` | `GCPEgressPolicy` → `GCPBackend`, with internal CIDRs excluded |
-| `../cost_lab_job.yaml` | Governed benchmark Job (`COST_LAB_SCENARIO`, default `normal`) |
+| `runner_deployment.yaml` | `cost-lab-runner` Deployment: Agent Identity, `registry.gke.io/functional-type: AGENT`, idle `sleep infinity` |
+| `metadata_smoke_deployment.yaml` | Temporary smoke Deployment used by `check_metadata_auth.sh` |
 | `../cloudbuild.yaml` | Cloud Build config for the image |
 
 Templates use `${VAR}` placeholders. Only the lab's variables are substituted; the rest of your

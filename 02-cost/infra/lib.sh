@@ -6,8 +6,10 @@ INFRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODULE_DIR="$(cd "${INFRA_DIR}/.." && pwd)"
 MANIFEST_DIR="${INFRA_DIR}/manifests"
 POLICY_DIR="${MODULE_DIR}/policies"
-BUILD_DIR="${INFRA_DIR}/.build"          # rendered manifests (git-ignored)
-STATE_FILE="${INFRA_DIR}/.state/created.txt"  # resources THIS lab created (git-ignored)
+STATE_DIR="${COST_LAB_STATE_DIR:-${INFRA_DIR}/.state}"     # local state (git-ignored)
+BUILD_DIR="${COST_LAB_BUILD_DIR:-${INFRA_DIR}/.build}"     # rendered manifests (git-ignored)
+RESULTS_DIR="${COST_LAB_RESULTS_DIR:-${MODULE_DIR}/results}"
+STATE_FILE="${STATE_DIR}/created.txt"  # resources THIS lab created
 REPO_ROOT_DIR="$(cd "${MODULE_DIR}/.." && pwd)"
 # Python for helper scripts: repo .venv if present (has PyYAML), else python3
 if [ -z "${LAB_PYTHON:-}" ]; then
@@ -42,7 +44,10 @@ AMBIENT_LABEL="networking.gke.io/dataplane-mode"
 GKE_METADATA_CIDR="169.254.169.254/32"
 
 # Agent Identity for governed Agent Gateway workloads (Job + metadata smoke Pod)
-SMOKE_POD_NAME="${SMOKE_POD_NAME:-cost-lab-metadata-smoke}"
+RUNNER_NAME="${RUNNER_NAME:-cost-lab-runner}"
+SMOKE_DEPLOYMENT_NAME="${SMOKE_DEPLOYMENT_NAME:-cost-lab-metadata-smoke}"
+SPIFFE_VOLUME="gke-workload-spiffe-credentials"   # injected by inject-podcertificates
+AGENT_REGISTRY_LABEL="registry.gke.io/functional-type"
 SMOKE_IMAGE="${SMOKE_IMAGE:-curlimages/curl:8.11.1}"
 AGENT_IDENTITY_ANNOTATIONS="iam.gke.io/spiffe-identity-type iam.gke.io/identity iam.gke.io/inject-podcertificates"
 
@@ -66,7 +71,7 @@ FALLBACK_GATEWAY_PROTOCOLS="MCP PROTOCOL_UNSPECIFIED"
 # Container image / Job
 AR_REPO="${AR_REPO:-cost-lab}"
 IMAGE_NAME="${IMAGE_NAME:-cost-lab}"
-IMAGE_FILE="${INFRA_DIR}/.state/image.txt"
+IMAGE_FILE="${STATE_DIR}/image.txt"
 COST_LAB_MODEL="${COST_LAB_MODEL:-gemini-3.8-flash}"
 COST_LAB_THINKING_LEVEL="${COST_LAB_THINKING_LEVEL:-LOW}"
 SCENARIOS="normal repetitive retry_loop runaway"
@@ -75,7 +80,7 @@ SCENARIOS="normal repetitive retry_loop runaway"
 #   native: Google Agent Gateway TokenAggregationPolicy + TokenBudgetPolicy (authoritative)
 #   lab:    in-workload LabBudgetController; token policies are NOT created
 ENFORCEMENT_MODE="${COST_LAB_ENFORCEMENT_MODE:-native}"
-ACCESS_FILE="${INFRA_DIR}/.state/token_policy_access.txt"
+ACCESS_FILE="${STATE_DIR}/token_policy_access.txt"
 LAB_MODE_WARNING="LAB ENFORCEMENT MODE: token budgets are enforced by the experiment controller, not Google Agent Gateway."
 
 REQUIRED_APIS="compute.googleapis.com container.googleapis.com networkservices.googleapis.com \
@@ -142,15 +147,15 @@ render() {
   mkdir -p "$(dirname "$2")"
   export PROJECT_ID REGION NETWORK SUBNET CLUSTER_NAME SWP_NAME SWP_POLICY_NAME SWP_ADDRESS \
     GATEWAY_NAME K8S_NAMESPACE K8S_SA SWP_BACKEND_NAME EGRESS_POLICY_NAME EXCLUDE_CIDRS_YAML \
-    AGENT_GATEWAY_PROTOCOLS_YAML JOB_NAME IMAGE COST_LAB_SCENARIO COST_LAB_SCENARIO_LABEL \
+    AGENT_GATEWAY_PROTOCOLS_YAML IMAGE \
     COST_LAB_MODEL COST_LAB_THINKING_LEVEL ENFORCEMENT_MODE NATIVE_TOKEN_POLICY_AVAILABLE \
-    PROJECT_NUMBER SMOKE_POD_NAME SMOKE_IMAGE
+    PROJECT_NUMBER SMOKE_DEPLOYMENT_NAME SMOKE_IMAGE RUNNER_NAME
   envsubst '${PROJECT_ID} ${REGION} ${NETWORK} ${SUBNET} ${CLUSTER_NAME} ${SWP_NAME} \
 ${SWP_POLICY_NAME} ${SWP_ADDRESS} ${GATEWAY_NAME} ${K8S_NAMESPACE} ${K8S_SA} \
 ${SWP_BACKEND_NAME} ${EGRESS_POLICY_NAME} ${EXCLUDE_CIDRS_YAML} ${AGENT_GATEWAY_PROTOCOLS_YAML} \
-${JOB_NAME} ${IMAGE} ${COST_LAB_SCENARIO} ${COST_LAB_SCENARIO_LABEL} ${COST_LAB_MODEL} \
+${IMAGE} ${COST_LAB_MODEL} \
 ${COST_LAB_THINKING_LEVEL} ${ENFORCEMENT_MODE} ${NATIVE_TOKEN_POLICY_AVAILABLE} ${PROJECT_NUMBER} \
-${SMOKE_POD_NAME} ${SMOKE_IMAGE}' < "$1" > "$2"
+${SMOKE_DEPLOYMENT_NAME} ${SMOKE_IMAGE} ${RUNNER_NAME}' < "$1" > "$2"
 }
 
 # ---- Agent Gateway protocol schema ---------------------------------------------------------
@@ -332,13 +337,27 @@ wi_principal() {
 
 valid_scenario() { case " $SCENARIOS " in *" $1 "*) return 0;; *) return 1;; esac; }
 
-# job_vars <scenario>: set JOB_NAME / labels / IMAGE for rendering cost_lab_job.yaml
-job_vars() {
-  COST_LAB_SCENARIO="$1"
-  COST_LAB_SCENARIO_LABEL="$(echo "$1" | tr '_' '-')"
-  JOB_NAME="cost-lab-${COST_LAB_SCENARIO_LABEL}"
+# runner_vars: values for rendering manifests/runner_deployment.yaml
+runner_vars() {
   NATIVE_TOKEN_POLICY_AVAILABLE="$(native_token_policy_flag)"
   IMAGE="${IMAGE:-$(cat "$IMAGE_FILE" 2>/dev/null || true)}"
+}
+
+# scenario_label <scenario>: k8s/file-safe label (retry_loop -> retry-loop)
+scenario_label() { echo "$1" | tr '_' '-'; }
+
+# runner_pod: name of a Ready runner Pod (empty if none)
+runner_pod() {
+  kubectl get pods -n "$K8S_NAMESPACE" -l app=cost-lab-runner \
+    -o jsonpath='{range .items[?(@.status.containerStatuses[0].ready==true)]}{.metadata.name}{"\n"}{end}' \
+    2>/dev/null | head -1
+}
+
+# runner_exec_cmd <scenario>: argv (one per line) for the in-Pod benchmark; mode passed explicitly
+runner_exec_cmd() {
+  printf '%s\n' env "COST_LAB_ENFORCEMENT_MODE=$ENFORCEMENT_MODE" \
+    "COST_LAB_NATIVE_TOKEN_POLICY_AVAILABLE=$NATIVE_TOKEN_POLICY_AVAILABLE" \
+    python -m cost_lab run --mode governed --scenario "$1" --emit-json --out /tmp/results
 }
 
 swp_service_uri() {
@@ -518,7 +537,7 @@ expected_agent_identity() {
 }
 
 # check_agent_identity_annotations <rendered manifest> <yaml path to annotations>:
-# prints one problem per line (empty = OK). Path: "pod_template" (Job) or "pod" (Pod).
+# prints one problem per line (empty = OK). Path: "pod_template" (Deployment) or "pod" (Pod).
 check_agent_identity_annotations() {
   "$LAB_PYTHON" - "$1" "$2" "$(expected_agent_identity)" <<'PY'
 import sys, yaml
@@ -533,6 +552,28 @@ for k, v in want.items():
     got = ann.get(k)
     if got != v:
         print(f"annotation {k}={got!r}, expected {v!r}")
+PY
+}
+
+# check_runner_deployment <rendered runner_deployment.yaml>: one problem per line (empty = OK)
+check_runner_deployment() {
+  "$LAB_PYTHON" - "$1" "$K8S_NAMESPACE" "$K8S_SA" "$AGENT_REGISTRY_LABEL" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1])); ns, sa, reg = sys.argv[2:5]
+p = []
+if d.get("kind") != "Deployment": p.append(f"kind is {d.get('kind')!r}, expected Deployment")
+if d["metadata"].get("namespace") != ns: p.append(f"namespace {d['metadata'].get('namespace')!r} != {ns!r} (would NOT be governed)")
+if (d["metadata"].get("labels") or {}).get(reg) != "AGENT": p.append(f"Deployment label {reg}=AGENT missing")
+spec = d["spec"]
+if spec.get("replicas") != 1: p.append(f"replicas {spec.get('replicas')} != 1")
+pod = spec["template"]["spec"]
+if pod.get("serviceAccountName") != sa: p.append(f"serviceAccountName {pod.get('serviceAccountName')!r} != {sa!r}")
+c = pod["containers"][0]
+if c.get("command") != ["sleep", "infinity"]: p.append(f"container must idle (sleep infinity), got {c.get('command')}")
+env = {e["name"]: e.get("value") for e in c.get("env", [])}
+if env.get("COST_LAB_GATEWAY_MODE") != "regional_endpoint": p.append("COST_LAB_GATEWAY_MODE != regional_endpoint")
+if any("KEY" in k.upper() for k in env): p.append("manifest references an API key")
+print("\n".join(p))
 PY
 }
 

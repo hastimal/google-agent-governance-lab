@@ -81,14 +81,14 @@ def test_verify_exclusion_loop_output(tmp_path):
     assert "FAILS=1" in bad.stdout
 
 
-def test_job_pod_template_bypasses_metadata_server(tmp_path):
-    env = {**os.environ, "PROJECT_ID": "demo", "COST_LAB_ENFORCEMENT_MODE": "lab"}
-    out = tmp_path / "job.yaml"
-    r = subprocess.run(["bash", "-c", f"source ./lib.sh; ACCESS_FILE={tmp_path}/none; "
-                        f"job_vars normal; IMAGE=img; render cost_lab_job.yaml {out}"],
+def test_runner_pod_template_bypasses_metadata_server(tmp_path):
+    env = {**os.environ, "PROJECT_ID": "demo", "PROJECT_NUMBER": "1",
+           "COST_LAB_STATE_DIR": str(tmp_path / "s"), "COST_LAB_BUILD_DIR": str(tmp_path / "b")}
+    out = tmp_path / "runner.yaml"
+    r = subprocess.run(["bash", "-c", "source ./lib.sh; runner_vars; IMAGE=img; "
+                        f"render manifests/runner_deployment.yaml {out}"],
                        cwd=INFRA, env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    job = yaml.safe_load(out.read_text())
-    ann = job["spec"]["template"]["metadata"]["annotations"]
+    d = yaml.safe_load(out.read_text())
+    ann = d["spec"]["template"]["metadata"]["annotations"]
     assert ann["traffic.sidecar.istio.io/excludeOutboundIPRanges"] == META
-    assert "annotations" not in job["metadata"], "must be on the pod template, not the Job"

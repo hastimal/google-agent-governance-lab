@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Extract the cost_lab JSON report from a governed Job's logs into 02-cost/results/.
+# Extract the cost_lab JSON report from captured runner output into 02-cost/results/.
 #   collect_results.sh <scenario> [logfile]
-# With a logfile (as written by run_governed.sh) it parses that; otherwise it reads the
-# Job's logs from the cluster. Prints the path of the written summary.json on success.
+# logfile defaults to infra/.state/runner-<scenario>.log (written by run_governed.sh from the
+# `kubectl exec` stdout). Prints the path of the written summary.json on success.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -10,17 +10,12 @@ source "$(dirname "$0")/lib.sh"
 scenario="${1:-}"; logfile="${2:-}"
 valid_scenario "$scenario" || die "usage: $(basename "$0") <$(echo "$SCENARIOS" | tr ' ' '|')> [logfile]"
 require_tools python3
-job_vars "$scenario"
-
-if [ -z "$logfile" ]; then
-  require_tools kubectl
-  logfile="$(mktemp)"
-  kubectl logs "job/$JOB_NAME" -n "$K8S_NAMESPACE" > "$logfile" \
-    || die "could not read logs for job/$JOB_NAME"
-fi
+label="$(scenario_label "$scenario")"
+logfile="${logfile:-$STATE_DIR/runner-${label}.log}"
+[ -s "$logfile" ] || die "no captured runner output at $logfile (run run_governed.sh $scenario)"
 
 ts="$(date -u +%Y%m%dT%H%M%SZ)"
-out="${MODULE_DIR}/results/${ts}_gke-${COST_LAB_SCENARIO_LABEL}"
+out="${RESULTS_DIR}/${ts}_gke-${label}"
 python3 - "$logfile" "$out" <<'PY'
 import csv, json, pathlib, sys
 
@@ -34,7 +29,7 @@ except (ValueError, StopIteration):
     sys.exit("no cost_lab JSON report found in logs (job failed before finishing?)")
 report = json.loads("\n".join(lines[i + 1:j]))
 steps = report.pop("steps", [])
-report["collected_from"] = "gke-job-logs"
+report["collected_from"] = "gke-runner-exec"
 out.mkdir(parents=True, exist_ok=True)
 (out / "summary.json").write_text(json.dumps(report, indent=2))
 with (out / "steps.jsonl").open("w") as fh:
@@ -44,6 +39,6 @@ if steps:
     with (out / "steps.csv").open("w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(steps[0]))
         w.writeheader(); w.writerows(steps)
-(out / "job.log").write_text(log.read_text(encoding="utf-8", errors="replace"))
+(out / "runner.log").write_text(log.read_text(encoding="utf-8", errors="replace"))
 print(out / "summary.json")
 PY

@@ -121,25 +121,34 @@ def test_native_token_policy_flag(tmp_path, access, mode, expected):
     assert r.stdout.strip() == expected
 
 
-def test_job_renders_enforcement_env(tmp_path):
+def test_runner_renders_enforcement_env(tmp_path):
     (tmp_path / "access").write_text("UNAVAILABLE_METHOD\n")
-    r = _bash(f"job_vars runaway; IMAGE=img; render cost_lab_job.yaml {tmp_path}/job.yaml",
-              tmp_path, COST_LAB_ENFORCEMENT_MODE="lab")
+    r = _bash(f"runner_vars; IMAGE=img; render manifests/runner_deployment.yaml {tmp_path}/d.yaml",
+              tmp_path, COST_LAB_ENFORCEMENT_MODE="lab", PROJECT_NUMBER="1")
     assert r.returncode == 0, r.stderr
     import yaml
 
-    job = yaml.safe_load((tmp_path / "job.yaml").read_text())
-    env = {e["name"]: e["value"] for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+    d = yaml.safe_load((tmp_path / "d.yaml").read_text())
+    env = {e["name"]: e["value"] for e in d["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert env["COST_LAB_ENFORCEMENT_MODE"] == "lab"
     assert env["COST_LAB_NATIVE_TOKEN_POLICY_AVAILABLE"] == "false"
     assert env["COST_LAB_GATEWAY_MODE"] == "regional_endpoint"
-    assert job["metadata"]["labels"]["cost-lab/enforcement"] == "lab"
+
+
+def test_exec_command_passes_mode_explicitly(tmp_path):
+    (tmp_path / "access").write_text("UNAVAILABLE_METHOD\n")
+    r = _bash("runner_vars; runner_exec_cmd runaway", tmp_path, COST_LAB_ENFORCEMENT_MODE="lab")
+    assert r.stdout.split() == ["env", "COST_LAB_ENFORCEMENT_MODE=lab",
+                                "COST_LAB_NATIVE_TOKEN_POLICY_AVAILABLE=false", "python", "-m",
+                                "cost_lab", "run", "--mode", "governed", "--scenario", "runaway",
+                                "--emit-json", "--out", "/tmp/results"]
 
 
 # ---------------- run_governed attribution guard ----------------
 def _run_governed(scenario, mode, tmp_path):
     env = {**os.environ, "COST_LAB_ENFORCEMENT_MODE": mode, "PROJECT_ID": "demo",
-           "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+           "PATH": f"{tmp_path}:{os.environ['PATH']}", "COST_LAB_STATE_DIR": str(tmp_path / "s"),
+           "COST_LAB_BUILD_DIR": str(tmp_path / "b")}
     env.pop("ATTRIBUTION_CONFIRMED", None)
     (tmp_path / "gcloud").write_text("#!/bin/bash\nexit 1\n")  # stop right after the guard
     (tmp_path / "gcloud").chmod(0o755)
@@ -199,18 +208,11 @@ def test_check_script_records_status_and_never_switches_mode(tmp_path):
     (tmp_path / "gcloud").write_text("#!/bin/bash\necho tester@example.com\n")
     (tmp_path / "gcloud").chmod(0o755)
     env = {**os.environ, "PROJECT_ID": "demo", "LAB_PYTHON": str(py),
-           "PATH": f"{tmp_path}:{os.environ['PATH']}", "COST_LAB_ENFORCEMENT_MODE": "native"}
-    state = INFRA / ".state" / "token_policy_access.txt"
-    backup = state.read_text() if state.exists() else None
-    try:
-        r = subprocess.run(["bash", "check_token_policy_access.sh"], cwd=INFRA, env=env,
-                           capture_output=True, text=True)
-        assert r.returncode == 3 and r.stdout.strip().splitlines()[-1] == "UNAVAILABLE_METHOD"
-        assert state.read_text().strip() == "UNAVAILABLE_METHOD"
-        assert "use COST_LAB_ENFORCEMENT_MODE=lab explicitly" in r.stderr
-        assert "export" not in r.stdout
-    finally:
-        if backup is None:
-            state.unlink(missing_ok=True)
-        else:
-            state.write_text(backup)
+           "PATH": f"{tmp_path}:{os.environ['PATH']}", "COST_LAB_ENFORCEMENT_MODE": "native",
+           "COST_LAB_STATE_DIR": str(tmp_path / "state")}
+    r = subprocess.run(["bash", "check_token_policy_access.sh"], cwd=INFRA, env=env,
+                       capture_output=True, text=True)
+    assert r.returncode == 3 and r.stdout.strip().splitlines()[-1] == "UNAVAILABLE_METHOD"
+    assert (tmp_path / "state" / "token_policy_access.txt").read_text().strip() == "UNAVAILABLE_METHOD"
+    assert "use COST_LAB_ENFORCEMENT_MODE=lab explicitly" in r.stderr
+    assert "export" not in r.stdout

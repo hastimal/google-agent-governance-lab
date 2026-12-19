@@ -49,9 +49,11 @@ k8s_del() {
 }
 if gcloud container clusters get-credentials "$CLUSTER_NAME" --region="$REGION" \
     --project="$PROJECT_ID" >/dev/null 2>&1; then
-  # Benchmark Jobs are always created by this lab (run_governed.sh).
-  kubectl delete job -n "$K8S_NAMESPACE" -l app=cost-lab-benchmark,lab=cost-lab \
-    --ignore-not-found >/dev/null 2>&1 && ok "benchmark jobs removed" || true
+  # Runner + smoke Deployments are always created by this lab (run_governed.sh / check_metadata_auth.sh).
+  kubectl delete deployment -n "$K8S_NAMESPACE" -l lab=cost-lab,app=cost-lab-runner \
+    --ignore-not-found >/dev/null 2>&1 && ok "runner Deployment removed" || true
+  kubectl delete deployment -n "$K8S_NAMESPACE" -l lab=cost-lab,app=cost-lab-metadata-smoke \
+    --ignore-not-found >/dev/null 2>&1 || true
   # Egress policy before backend (policy references backend), namespace last.
   k8s_del "k8s-gcpegresspolicy:$EGRESS_POLICY_NAME" gcpegresspolicy "$EGRESS_POLICY_NAME" namespaced
   k8s_del "k8s-gcpbackend:$SWP_BACKEND_NAME" gcpbackend "$SWP_BACKEND_NAME" namespaced
