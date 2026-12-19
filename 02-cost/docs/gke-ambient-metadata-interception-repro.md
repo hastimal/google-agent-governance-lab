@@ -1,8 +1,53 @@
-# GKE Ambient Metadata Interception Reproduction (IAP Error code 1200)
+# GKE Ambient Metadata Interception — Root Cause & Resolution (IAP Error code 1200)
 
-> Status: **BLOCKED (platform/pre-release behavior)** — not an application, IAM, Gemini SDK, or token-budget failure.
+> Status: **RESOLVED (root cause identified and verified end-to-end)**.
+> `GCPEgressPolicy.spec.to.excludeCIDRRanges` with `169.254.169.254/32` **does work** on GKE 1.37.
+> The interception was caused by an **orphaned Traffic Director `EgressRouting` resource** left
+> behind when an earlier cluster with the same name (`agent-governance-lab`) was deleted while
+> `GCPEgressPolicy cost-lab/cost-lab-egress` still existed.
 
-## Environment
+## Root Cause (Confirmed via `networkservices/v1alpha1/operations` & Ambient Access Logs)
+1. An earlier cluster (`dpv2-1n-fhxj`) created `GCPEgressPolicy cost-lab/cost-lab-egress` before
+   `169.254.169.254/32` was excluded, which provisioned:
+   `projects/<PROJECT_ID>/locations/us-central1/egressRoutings/dpv2-1n-fhxj-cost-lab-cost-lab-egress-wvh11vfpr2pv`
+   with `sources[0].workloadUri = //container.googleapis.com/projects/<PROJECT_NUMBER>/locations/us-central1/clusters/<CLUSTER_NAME>/k8s/namespaces/cost-lab`.
+2. When that cluster was deleted without first deleting `GCPEgressPolicy`, GKE deleted its `Mesh`,
+   `TcpRoute`, and `regionBackendService`, but **never deleted** the `EgressRouting` (`create: 1,
+   update: 14, delete: 0`). Because `networkservices/v1alpha1/egressRoutings` is an allowlisted
+   internal/alpha API (`NOT_FOUND: Method not found` for user credentials), only GKE's controller
+   can remove it.
+3. When the replacement cluster (`dpv2-1n-cxms`) reused the same cluster name and `cost-lab`
+   namespace, Traffic Director attached **both** the orphaned `fhxj` and current `cxms`
+   `EgressRouting` chains to `mesh:dpv2-1n-cxms-mesh`.
+4. Live `gke-ambient-node-proxy-accesslog` proved:
+   - `34.118.224.1:443` (K8s API) bypassed both policies directly.
+   - `us-central1-aiplatform.googleapis.com:443` matched the current `cxms` tunnel.
+   - `169.254.169.254:80` bypassed `cxms` (which excluded `169.254.169.254/32`) and then fell
+     through into the orphaned `fhxj` tunnel, which routed it to SWP/IAP (`HTTP 401`,
+     `x-goog-iap-generated-response: true`, Error code 1200).
+   - Having two active `EgressRouting` filter chains on the mesh also triggered the Envoy
+     `duplicate matcher is: {}` NACK on non-`cost-lab` Ambient pods.
+
+## Resolution & Prevention
+1. **Clean namespace recovery (no cluster recreation needed):** Deleted `cost-lab/cost-lab-egress`
+   and deployed the Ambient egress stack (`GCPBackend`, `GCPEgressPolicy` with all 6 dynamically
+   discovered internal CIDRs, and `cost-lab-runner`) in a fresh namespace (`cost-lab-clean`) not
+   matched by the orphaned `fhxj` `workloadUri`.
+2. **Verified live end-to-end:**
+   - `169.254.169.254` project-id & token endpoints: **`HTTP 200`**, `IAP=None` (direct bypass in
+     `gke-ambient-node-proxy-accesslog`).
+   - `VERIFY_METADATA_BYPASS=yes COST_LAB_ENFORCEMENT_MODE=lab ./verify_gateway.sh`: **0 failures**.
+   - `./check_swp_connectivity.sh`: **PASS**.
+   - `run_governed.sh normal` and `run_governed.sh all` (`COST_LAB_IDENTITY_MODE=workload`,
+     `COST_LAB_ENFORCEMENT_MODE=lab`): **PASS** end-to-end against `gemini-3.8-flash` via
+     `aiplatform.googleapis.com` through SWP + Agent Gateway (`AuthzPolicy`).
+3. **Permanent prevention in automation:** `setup_gateway.sh` (`cleanup_egress_before_cluster_delete`)
+   now deletes `GCPEgressPolicy` and `GCPBackend` and waits before deleting a cluster under
+   `RECREATE_CLUSTER=yes` so orphaned `EgressRouting` resources cannot recur.
+
+---
+
+## Original Environment & Historical Evidence
 - **Project:** `<PROJECT_ID>` (project number `<PROJECT_NUMBER>`)
 - **Region:** `us-central1`
 - **Cluster:** `<CLUSTER_NAME>`

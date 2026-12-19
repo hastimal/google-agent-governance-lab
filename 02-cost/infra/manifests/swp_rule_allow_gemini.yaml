@@ -8,4 +8,4 @@ description: "SWP infrastructure-only rule (NOT Agent Gateway governance; see ag
 enabled: true
 priority: 100
 basicProfile: ALLOW
-sessionMatcher: "host() == '${VERTEX_ENDPOINT_HOST}'"
+sessionMatcher: "host() == '${VERTEX_ENDPOINT_HOST}' || host() == 'aiplatform.googleapis.com'"

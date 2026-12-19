@@ -20,3 +20,4 @@ networkRules:
       operations:
         - snis:
             - exact: "${VERTEX_ENDPOINT_HOST}"
+            - exact: "aiplatform.googleapis.com"

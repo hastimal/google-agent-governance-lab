@@ -9,24 +9,26 @@ count. This module reproduces that behaviour deterministically. It then compares
 **ungoverned** agent with one whose model traffic goes through **Google Agent Gateway**
 token-management policies, which block requests once a token budget is exhausted.
 
-> [!WARNING]
-> **Live benchmark status: BLOCKED (platform/pre-release behavior, not an application bug).**
-> On GKE `1.37.3-gke.1094000` (Rapid, Dataplane V2, Ambient Networking, Standard Workload Identity
-> `COST_LAB_IDENTITY_MODE=workload`), `http://169.254.169.254/computeMetadata/v1/...` still returns
-> **`HTTP 401`** (`x-goog-iap-generated-response: true`, **Error code 1200**) even after:
-> - dynamically discovering and excluding all internal CIDRs (`169.254.169.254/32`,
->   `34.118.224.0/20`, `10.88.0.0/14`, `10.128.0.0/20`, `10.10.0.0/20`, `10.10.16.0/23`),
-> - performing a clean full-stack delete/recreate (`GCPEgressPolicy` → `GCPBackend` →
->   `AuthzPolicy` → `AgentGateway` → `SWP`), and
-> - confirming clean Traffic Director xDS convergence (old filter chain removed, new filter chain
->   ACKed, no duplicate matcher NACK).
+> [!NOTE]
+> **Live governed network path: VALIDATED end-to-end (lab enforcement mode).**
+> Standard GKE Workload Identity (`COST_LAB_IDENTITY_MODE=workload`) on GKE `1.37.4-gke.1117000`
+> (Rapid, Dataplane V2, Ambient Networking) successfully traverses:
+> `cost-lab-runner` → Ambient → `GCPEgressPolicy` (dynamically excluding `169.254.169.254/32` and
+> all internal CIDRs) → `GCPBackend` → Secure Web Proxy (mTLS + `allow-gemini`) → self-managed
+> Google Agent Gateway → L4 `AuthzPolicy` → `gemini-3.8-flash` (`aiplatform.googleapis.com`).
+> All 4 governed scenarios (`normal`, `repetitive`, `retry_loop`, `runaway`) completed live with
+> `VERIFY_METADATA_BYPASS=yes ./verify_gateway.sh` reporting **0 failures** and
+> `./check_swp_connectivity.sh` passing.
 >
-> External Vertex egress (`https://us-central1-aiplatform.googleapis.com/`) works through SWP,
-> so Workload Identity / ADC metadata interception is the only remaining live blocker.
-> See [`docs/gke-ambient-metadata-interception-repro.md`](docs/gke-ambient-metadata-interception-repro.md)
-> and `./infra/repro_metadata_interception.sh`. The Preview Token Management API also remains
-> unavailable in this project, so `COST_LAB_ENFORCEMENT_MODE=lab` stays application-side.
-> **No live benchmark completed yet.**
+> - **Enforcement scope:** The Preview Token Management API (`TokenAggregationPolicy` /
+>   `TokenBudgetPolicy`) remains unavailable in this project (`NOT_FOUND: Method not found`).
+>   Therefore, in `COST_LAB_ENFORCEMENT_MODE=lab`, **the Google Agent Gateway networking path is
+>   live, while token-budget enforcement is performed by the application-side
+>   `lab_budget_controller`**, NOT Google `TokenBudgetPolicy`.
+> - **Orphaned `EgressRouting` postmortem:** Earlier IAP Error code 1200 metadata interceptions
+>   were caused by an orphaned Traffic Director `EgressRouting` left behind when a previous cluster
+>   with the same name/namespace was deleted without first deleting `GCPEgressPolicy`. See
+>   [`docs/gke-ambient-metadata-interception-repro.md`](docs/gke-ambient-metadata-interception-repro.md).
 
 | Mode | Path | Who enforces the budget |
 |------|------|-------------------------|

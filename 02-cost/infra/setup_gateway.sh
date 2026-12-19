@@ -73,6 +73,8 @@ if exists container clusters describe "$CLUSTER_NAME" --region="$REGION"; then
     printf '%s\n' "$problems" | sed 's/^/      - /' >&2
     [ "${RECREATE_CLUSTER:-}" = yes ] || die "refusing to modify an existing cluster. \
 Re-run with RECREATE_CLUSTER=yes to DELETE and recreate $CLUSTER_NAME (all workloads in it are lost)."
+    warn "RECREATE_CLUSTER=yes: cleaning up Ambient egress policies before deleting $CLUSTER_NAME to prevent orphaned Traffic Director EgressRouting resources"
+    cleanup_egress_before_cluster_delete
     warn "RECREATE_CLUSTER=yes: deleting $CLUSTER_NAME in $REGION and waiting for deletion"
     delete_cluster_and_wait
     forget_k8s_state

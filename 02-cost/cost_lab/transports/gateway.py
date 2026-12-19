@@ -8,6 +8,7 @@ header, and treats the gateway's 429 as a budget block (no retry).
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from .base import BLOCKED, LLMCall
@@ -71,8 +72,9 @@ def build_gateway_client(mode: str, gateway_url: str, region: str, headers: dict
     from google.genai import types
 
     if mode == "regional_endpoint":
+        model_location = os.getenv("COST_LAB_MODEL_LOCATION", "").strip() or region
         return genai.Client(
-            enterprise=True, project=settings.project_id, location=region,
+            enterprise=True, project=settings.project_id, location=model_location,
             http_options=types.HttpOptions(headers=headers or None),
         )
     return genai.Client(

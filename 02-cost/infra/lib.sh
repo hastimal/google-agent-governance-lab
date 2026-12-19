@@ -84,6 +84,7 @@ AR_REPO="${AR_REPO:-cost-lab}"
 IMAGE_NAME="${IMAGE_NAME:-cost-lab}"
 IMAGE_FILE="${STATE_DIR}/image.txt"
 COST_LAB_MODEL="${COST_LAB_MODEL:-gemini-3.8-flash}"
+COST_LAB_MODEL_LOCATION="${COST_LAB_MODEL_LOCATION:-global}"
 COST_LAB_THINKING_LEVEL="${COST_LAB_THINKING_LEVEL:-LOW}"
 # Runtime-bound tokens (Agent Identity):
 #   false (Path B, default): explicitly sets GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=false so ADC
@@ -444,8 +445,26 @@ runner_exec_cmd() {
   validate_runtime_bound_token_mode
   printf '%s\n' env "COST_LAB_ENFORCEMENT_MODE=$ENFORCEMENT_MODE" \
     "COST_LAB_NATIVE_TOKEN_POLICY_AVAILABLE=$NATIVE_TOKEN_POLICY_AVAILABLE" \
+    "COST_LAB_MODEL_LOCATION=$COST_LAB_MODEL_LOCATION" \
     "GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN=$ENABLE_RUNTIME_BOUND_TOKEN" \
     python -m cost_lab run --mode governed --scenario "$1" --emit-json --out /tmp/results
+}
+
+# cleanup_egress_before_cluster_delete: delete GCPEgressPolicy + GCPBackend BEFORE deleting
+# a cluster so GKE's controller removes the backing Traffic Director EgressRouting resource.
+# Deleting a cluster with an active GCPEgressPolicy orphans the EgressRouting bound to the
+# cluster/namespace name, which then collides with any future cluster of the same name.
+cleanup_egress_before_cluster_delete() {
+  if ! gcloud container clusters get-credentials "$CLUSTER_NAME" --region="$REGION" \
+      --project="$PROJECT_ID" >/dev/null 2>&1; then
+    return 0
+  fi
+  if kubectl get gcpegresspolicy -n "$K8S_NAMESPACE" >/dev/null 2>&1; then
+    kubectl delete gcpegresspolicy --all -n "$K8S_NAMESPACE" --ignore-not-found --wait=true || true
+    kubectl delete gcpbackend --all -n "$K8S_NAMESPACE" --ignore-not-found --wait=true || true
+    # Allow GKE's controller time to issue the internal networkservices EgressRouting delete
+    sleep "${EGRESS_CLEANUP_WAIT_SECONDS:-15}"
+  fi
 }
 
 swp_service_uri() {
