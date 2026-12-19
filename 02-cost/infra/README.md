@@ -17,6 +17,16 @@ flowchart LR
 > [!WARNING]
 > - **Billable resources.** These scripts create a small GKE Standard cluster (1 × e2-standard-2),
 >   a Secure Web Proxy, and a DevOps-tier Private CA pool. Tear them down when you're done.
+> - **Known platform blocker (live benchmark BLOCKED):** On GKE `1.37.3-gke.1094000` (Rapid,
+>   Dataplane V2, Ambient Networking, Standard Workload Identity), requests to
+>   `169.254.169.254/computeMetadata/v1/...` still return `HTTP 401` with
+>   `x-goog-iap-generated-response: true` (IAP Error code 1200) even with `169.254.169.254/32`,
+>   Service CIDR (`34.118.224.0/20`), Pod CIDR (`10.88.0.0/14`), actual node/VPC subnet
+>   (`10.128.0.0/20`), SWP subnet (`10.10.0.0/20`), and proxy-only subnet (`10.10.16.0/23`) all
+>   excluded, after a clean full-stack rebuild and clean Traffic Director xDS convergence. Vertex
+>   egress itself works. Run `./repro_metadata_interception.sh` (or `VERIFY_METADATA_BYPASS=yes
+>   ./verify_gateway.sh`) to reproduce; see
+>   [`../docs/gke-ambient-metadata-interception-repro.md`](../docs/gke-ambient-metadata-interception-repro.md).
 > - **Preview APIs.** Agent Gateway (`gcloud beta`) and Token Management (`gcloud alpha`) are in
 >   Preview. In projects where `TokenAggregationPolicy` / `TokenBudgetPolicy` return
 >   `NOT_FOUND: Method not found`, use `COST_LAB_ENFORCEMENT_MODE=lab` explicitly (see

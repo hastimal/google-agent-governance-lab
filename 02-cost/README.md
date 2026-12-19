@@ -9,16 +9,24 @@ count. This module reproduces that behaviour deterministically. It then compares
 **ungoverned** agent with one whose model traffic goes through **Google Agent Gateway**
 token-management policies, which block requests once a token budget is exhausted.
 
-> [!NOTE]
-> **Infrastructure & SWP mTLS alignment:** Ambient access logs identified `UpstreamRemoteReset`
-> on the internal `cost-lab-egress` tunnel listener when Secure Web Proxy lacked frontend mTLS.
-> The lab setup now provisions the full documented SWP frontend mTLS stack (Workload Identity
-> shared CA check, Private CA pool/root, Certificate Manager SWP certificate & `TrustConfig`,
-> `ServerTlsPolicy` with `ALLOW_INVALID_OR_MISSING_CLIENT_CERT`, SWP `ports: [443, 80]`, and an
-> L4 `AuthzPolicy` attached directly to `agentGateways/cost-governance-gateway`). The **Preview
-> Token Management API** (`TokenAggregationPolicy` / `TokenBudgetPolicy`) remains unavailable in
-> this project (`NOT_FOUND: Method not found`), so `COST_LAB_ENFORCEMENT_MODE=lab` remains
-> application-side while `native` remains authoritative. **No live benchmark conclusions yet.**
+> [!WARNING]
+> **Live benchmark status: BLOCKED (platform/pre-release behavior, not an application bug).**
+> On GKE `1.37.3-gke.1094000` (Rapid, Dataplane V2, Ambient Networking, Standard Workload Identity
+> `COST_LAB_IDENTITY_MODE=workload`), `http://169.254.169.254/computeMetadata/v1/...` still returns
+> **`HTTP 401`** (`x-goog-iap-generated-response: true`, **Error code 1200**) even after:
+> - dynamically discovering and excluding all internal CIDRs (`169.254.169.254/32`,
+>   `34.118.224.0/20`, `10.88.0.0/14`, `10.128.0.0/20`, `10.10.0.0/20`, `10.10.16.0/23`),
+> - performing a clean full-stack delete/recreate (`GCPEgressPolicy` → `GCPBackend` →
+>   `AuthzPolicy` → `AgentGateway` → `SWP`), and
+> - confirming clean Traffic Director xDS convergence (old filter chain removed, new filter chain
+>   ACKed, no duplicate matcher NACK).
+>
+> External Vertex egress (`https://us-central1-aiplatform.googleapis.com/`) works through SWP,
+> so Workload Identity / ADC metadata interception is the only remaining live blocker.
+> See [`docs/gke-ambient-metadata-interception-repro.md`](docs/gke-ambient-metadata-interception-repro.md)
+> and `./infra/repro_metadata_interception.sh`. The Preview Token Management API also remains
+> unavailable in this project, so `COST_LAB_ENFORCEMENT_MODE=lab` stays application-side.
+> **No live benchmark completed yet.**
 
 | Mode | Path | Who enforces the budget |
 |------|------|-------------------------|

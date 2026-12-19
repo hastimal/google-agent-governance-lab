@@ -344,6 +344,16 @@ else
   fail "Agent Gateway AuthzPolicy $AUTHZ_POLICY_NAME not found in $REGION"
 fi
 
+if [ "${VERIFY_METADATA_BYPASS:-no}" = yes ] && [ "${K8S_OK:-no}" = yes ]; then
+  if "$INFRA_DIR/repro_metadata_interception.sh" >/dev/null; then
+    pass "Ambient metadata bypass check: 169.254.169.254 bypassed governed egress"
+  else
+    fail "Ambient metadata bypass is broken; GKE metadata traffic is being intercepted by governed egress."
+  fi
+else
+  warn "Ambient metadata bypass check not run (VERIFY_METADATA_BYPASS=yes or ./repro_metadata_interception.sh)"
+fi
+
 if [ "${VERIFY_SWP_CONNECTIVITY:-no}" = yes ] && [ "${K8S_OK:-no}" = yes ]; then
   if "$INFRA_DIR/check_swp_connectivity.sh" >/dev/null; then
     pass "Ambient -> SWP live HTTPS connectivity check: plain-client reached $(vertex_endpoint_host) over TLS"

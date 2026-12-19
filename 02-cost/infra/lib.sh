@@ -454,13 +454,21 @@ swp_service_uri() {
 
 # build_exclude_cidrs: sets EXCLUDE_CIDRS (space list) and EXCLUDE_CIDRS_YAML (yaml list items)
 build_exclude_cidrs() {
-  local svc pods all c
+  local svc pods cluster_subnet_uri cluster_subnet_name cluster_subnet_cidr all c
   svc="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
     --project="$PROJECT_ID" --format='value(servicesIpv4Cidr)')"
   pods="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
     --project="$PROJECT_ID" --format='value(clusterIpv4Cidr)')"
+  cluster_subnet_uri="$(gcloud container clusters describe "$CLUSTER_NAME" --region="$REGION" \
+    --project="$PROJECT_ID" --format='value(networkConfig.subnetwork)' 2>/dev/null || true)"
+  cluster_subnet_cidr=""
+  if [ -n "$cluster_subnet_uri" ]; then
+    cluster_subnet_name="${cluster_subnet_uri##*/}"
+    cluster_subnet_cidr="$(gcloud compute networks subnets describe "$cluster_subnet_name" \
+      --region="$REGION" --project="$PROJECT_ID" --format='value(ipCidrRange)' 2>/dev/null || true)"
+  fi
   [ -n "$svc" ] || die "could not read servicesIpv4Cidr for cluster $CLUSTER_NAME"
-  all="$GKE_METADATA_CIDR $svc $pods $SUBNET_RANGE $PROXY_SUBNET_RANGE $EXTRA_EXCLUDE_CIDRS"
+  all="$GKE_METADATA_CIDR $svc $pods $cluster_subnet_cidr $SUBNET_RANGE $PROXY_SUBNET_RANGE $EXTRA_EXCLUDE_CIDRS"
   EXCLUDE_CIDRS=""; EXCLUDE_CIDRS_YAML=""
   for c in $all; do
     case " $EXCLUDE_CIDRS " in *" $c "*) continue;; esac
