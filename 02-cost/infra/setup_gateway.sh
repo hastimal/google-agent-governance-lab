@@ -17,6 +17,8 @@ trap 'on_error $LINENO' ERR
 
 log "0. Preflight"
 require_tools gcloud kubectl envsubst sed
+"$LAB_PYTHON" -c "import yaml" 2>/dev/null \
+  || die "$LAB_PYTHON lacks PyYAML (needed for token policies); use the repo .venv or pip install pyyaml"
 require_config
 validate_gateway_protocols      # before ANY gcloud mutation
 print_config
@@ -148,26 +150,36 @@ else
   import_gateway
 fi
 
+# apply_token_policy <kind> <name> <rendered yaml> <state-key>
+# gcloud alpha import first; REST v1alpha1 fallback only on CLI-surface / "Method not found".
+# Any failure stops setup with a classified error (never treated as success).
+apply_token_policy() {
+  local kind=$1 name=$2 src=$3 key=$4 out rc=0 fb=""
+  [ "${TOKEN_POLICY_REST_FALLBACK:-yes}" = yes ] || fb="--no-rest-fallback"
+  # shellcheck disable=SC2086
+  out="$("$LAB_PYTHON" "$INFRA_DIR/token_policy.py" apply --kind "$kind" --name "$name" \
+    --project "$PROJECT_ID" --location "$REGION" --source "$src" $fb)" || rc=$?
+  case "$rc" in
+    0) ;;
+    10) die "token $kind policy: gcloud CLI surface missing and REST fallback unavailable/disabled (see above)";;
+    11) die "token $kind policy: method unavailable (Preview API not enabled for $PROJECT_ID?) (see above)";;
+    12) die "token $kind policy: permission denied (IAM); grant networksecurity admin rights (see above)";;
+    13) die "token $kind policy: schema/validation error in $src (see above)";;
+    *)  die "token $kind policy: failed (exit $rc, see above)";;
+  esac
+  printf '%s\n' "$out" | grep -qx 'existed=yes' || record_created "$key"
+  ok "token $kind policy $name ($(printf '%s\n' "$out" | sed -n 's/^applied-via=//p'))"
+}
+
 log "7. TokenAggregationPolicy (must exist before the budget policy)"
 render_policy "$POLICY_DIR/token_aggregation_policy.yaml" "$BUILD_DIR/token_aggregation_policy.yaml"
-agg_existed=no
-exists alpha network-security token-aggregation-policies describe "$AGG_POLICY_NAME" \
-  --location="$REGION" && agg_existed=yes
-# Import is an upsert: re-running re-applies the repo's policy (source of truth).
-gcloud alpha network-security token-aggregation-policies import "$AGG_POLICY_NAME" \
-  --source="$BUILD_DIR/token_aggregation_policy.yaml" --location="$REGION" --project="$PROJECT_ID"
-[ "$agg_existed" = yes ] || record_created "token-aggregation-policy:$AGG_POLICY_NAME"
-ok "TokenAggregationPolicy $AGG_POLICY_NAME"
+apply_token_policy aggregation "$AGG_POLICY_NAME" "$BUILD_DIR/token_aggregation_policy.yaml" \
+  "token-aggregation-policy:$AGG_POLICY_NAME"
 
 log "8. TokenBudgetPolicy (HOURLY pools, dryRun: false)"
 render_policy "$POLICY_DIR/token_budget_policy.yaml" "$BUILD_DIR/token_budget_policy.yaml"
-bud_existed=no
-exists alpha network-security token-budget-policies describe "$BUDGET_POLICY_NAME" \
-  --location="$REGION" && bud_existed=yes
-gcloud alpha network-security token-budget-policies import "$BUDGET_POLICY_NAME" \
-  --source="$BUILD_DIR/token_budget_policy.yaml" --location="$REGION" --project="$PROJECT_ID"
-[ "$bud_existed" = yes ] || record_created "token-budget-policy:$BUDGET_POLICY_NAME"
-ok "TokenBudgetPolicy $BUDGET_POLICY_NAME"
+apply_token_policy budget "$BUDGET_POLICY_NAME" "$BUILD_DIR/token_budget_policy.yaml" \
+  "token-budget-policy:$BUDGET_POLICY_NAME"
 
 log "9. Kubernetes namespace (ambient) + service account"
 render "$MANIFEST_DIR/k8s_agent.yaml" "$BUILD_DIR/k8s_agent.yaml"

@@ -56,6 +56,12 @@ gcloud alpha network-security token-budget-policies list --location=REGION --pro
 `import` replaces the whole resource, including the entire `tokenPools` list. Always
 re-import the complete file.
 
+If gcloud reports `NOT_FOUND: Method not found`, the documented REST endpoint
+`https://networksecurity.googleapis.com/v1alpha1/projects/PROJECT_ID/locations/REGION/tokenAggregationPolicies`
+(and `.../tokenBudgetPolicies`) is the alternative. `02-cost/infra/token_policy.py` automates
+that fallback, including polling the long-running operation. See
+[../infra/README.md](../infra/README.md#token-policy-creation-gcloud-alpha--rest-v1alpha1-fallback).
+
 ## 3. Token groups and pools (one per scenario)
 
 | Scenario | `token_group` (header value) | Pool | `maxTokens` | Reset |

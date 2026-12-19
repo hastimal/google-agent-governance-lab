@@ -73,10 +73,20 @@ del "ar-repo:$AR_REPO" artifacts repositories delete "$AR_REPO" --location="$REG
 rm -f "$IMAGE_FILE"
 
 log "Token policies, Agent Gateway, SWP"
-del "token-budget-policy:$BUDGET_POLICY_NAME" \
-  alpha network-security token-budget-policies delete "$BUDGET_POLICY_NAME" --location="$REGION"
-del "token-aggregation-policy:$AGG_POLICY_NAME" \
-  alpha network-security token-aggregation-policies delete "$AGG_POLICY_NAME" --location="$REGION"
+# Token policies: gcloud alpha first, REST v1alpha1 fallback (same as setup).
+del_policy() {  # del_policy <state-key> <kind> <name>
+  was_created_by_lab "$1" || return 0
+  if "$LAB_PYTHON" "$INFRA_DIR/token_policy.py" delete --kind "$2" --name "$3" \
+      --project "$PROJECT_ID" --location "$REGION" >/dev/null; then
+    ok "deleted $1"
+    grep -vxF "$1" "$STATE_FILE" > "$STATE_FILE.tmp" || true
+    mv "$STATE_FILE.tmp" "$STATE_FILE"
+  else
+    warn "failed to delete $1 (left in state file; re-run after fixing)"; FAILS=$((FAILS + 1))
+  fi
+}
+del_policy "token-budget-policy:$BUDGET_POLICY_NAME" budget "$BUDGET_POLICY_NAME"
+del_policy "token-aggregation-policy:$AGG_POLICY_NAME" aggregation "$AGG_POLICY_NAME"
 del "agent-gateway:$GATEWAY_NAME" \
   beta network-services agent-gateways delete "$GATEWAY_NAME" --location="$REGION"
 del "swp:$SWP_NAME" network-services gateways delete "$SWP_NAME" --location="$REGION"

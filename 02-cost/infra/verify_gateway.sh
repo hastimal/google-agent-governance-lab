@@ -175,22 +175,28 @@ else
   else fail "gateway does not reference $swp_uri"; fi
 fi
 
-log "Token management policies"
+log "Token management policies (gcloud alpha, REST v1alpha1 fallback)"
 target="agentGateways/${GATEWAY_NAME}"
-for kind in token-aggregation-policies:"$AGG_POLICY_NAME" token-budget-policies:"$BUDGET_POLICY_NAME"; do
-  res="${kind%%:*}"; name="${kind#*:}"
-  pj="$(gcloud alpha network-security "$res" describe "$name" --location="$REGION" \
-    --project="$PROJECT_ID" --format=json 2>/dev/null || true)"
-  if [ -z "$pj" ]; then fail "$res/$name not found in $REGION"; continue; fi
-  pass "$res/$name exists in $REGION"
+bj=""
+for kind in aggregation:"$AGG_POLICY_NAME" budget:"$BUDGET_POLICY_NAME"; do
+  k="${kind%%:*}"; name="${kind#*:}"; rc=0; err="$BUILD_DIR/policy-$k.err"
+  mkdir -p "$BUILD_DIR"
+  pj="$("$LAB_PYTHON" "$INFRA_DIR/token_policy.py" describe --kind "$k" --name "$name" \
+    --project "$PROJECT_ID" --location "$REGION" 2>"$err")" || rc=$?
+  case "$rc" in
+    0)  pass "token $k policy $name exists in $REGION";;
+    20) fail "token $k policy $name not found in $REGION"; continue;;
+    11) fail "token $k policy: method unavailable ($(tail -1 "$err"))"; continue;;
+    12) fail "token $k policy: permission denied ($(tail -1 "$err"))"; continue;;
+    *)  fail "token $k policy $name: describe failed ($(tail -1 "$err"))"; continue;;
+  esac
   if printf '%s' "$pj" | grep -q "locations/${REGION}/${target}"; then
     pass "$name targets ${target} in ${REGION}"
   else
     fail "$name does not target locations/${REGION}/${target}"
   fi
+  [ "$k" = budget ] && bj="$pj"
 done
-bj="$(gcloud alpha network-security token-budget-policies describe "$BUDGET_POLICY_NAME" \
-  --location="$REGION" --project="$PROJECT_ID" --format=json 2>/dev/null || true)"
 for pool in pool-normal pool-repetitive pool-retry pool-runaway; do
   if printf '%s' "$bj" | grep -q "\"$pool\""; then pass "budget pool $pool"
   else fail "budget pool $pool missing"; fi

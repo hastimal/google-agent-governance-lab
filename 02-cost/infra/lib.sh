@@ -8,6 +8,12 @@ MANIFEST_DIR="${INFRA_DIR}/manifests"
 POLICY_DIR="${MODULE_DIR}/policies"
 BUILD_DIR="${INFRA_DIR}/.build"          # rendered manifests (git-ignored)
 STATE_FILE="${INFRA_DIR}/.state/created.txt"  # resources THIS lab created (git-ignored)
+REPO_ROOT_DIR="$(cd "${MODULE_DIR}/.." && pwd)"
+# Python for helper scripts: repo .venv if present (has PyYAML), else python3
+if [ -z "${LAB_PYTHON:-}" ]; then
+  if [ -x "${REPO_ROOT_DIR}/.venv/bin/python" ]; then LAB_PYTHON="${REPO_ROOT_DIR}/.venv/bin/python"
+  else LAB_PYTHON="python3"; fi
+fi
 
 # ---- configuration (override via environment) -------------------------------------------
 PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}"

@@ -170,6 +170,40 @@ and re-run; completed steps are skipped.
   falls back to `MCP PROTOCOL_UNSPECIFIED`. A future gcloud that adds values is picked up
   automatically. `GCLOUD_SDK_ROOT` overrides the SDK location.
 
+## Token policy creation (gcloud alpha → REST v1alpha1 fallback)
+Steps 7 and 8 use `infra/token_policy.py`, which `verify_gateway.sh` and
+`teardown_gateway.sh` also use for `describe` and `delete`:
+
+1. **Primary path:** the documented
+   `gcloud alpha network-security token-{aggregation,budget}-policies import`.
+2. **Fallback:** only if gcloud fails with a **CLI-surface** error (command group missing) or
+   **`NOT_FOUND: Method not found`**. The rendered YAML is parsed with `yaml.safe_load`,
+   checked for leftover placeholders, and sent as JSON to the documented REST endpoint
+   `POST https://networksecurity.googleapis.com/v1alpha1/projects/P/locations/L/token{Aggregation,Budget}Policies?…PolicyId=NAME`.
+   An existing policy (`409`) is updated with `PATCH …?updateMask=…`. The returned long-running
+   operation is **polled until `done`** (10 min timeout). An operation that finishes with an
+   `error` is a failure. The budget policy is only created after the aggregation policy's
+   operation has completed.
+3. **Failures are classified, and setup stops on any of them.** A failed import is never
+   recorded as created or treated as success.
+
+| Category | Typical signal | Exit | REST fallback? |
+|---|---|---:|---|
+| `cli_surface` | `Invalid choice`, command group not installed | 10 | yes |
+| `method_unavailable` | `NOT_FOUND: Method not found` | 11 | yes |
+| `iam` | `403` / `PERMISSION_DENIED` | 12 | no |
+| `schema` | `400` / `INVALID_ARGUMENT`, unknown field, leftover placeholder | 13 | no |
+| `other` | 5xx, network, operation timeout | 14 | no |
+
+If **both** gcloud and REST report `Method not found`, setup prints an explicit diagnostic: the
+token-management **Preview API is most likely not available for the project yet** (not
+allowlisted, or not rolled out in the region), and the policy was **not** created. Request
+Preview access or check the release notes, then re-run setup. Completed steps are skipped.
+
+- Disable the fallback with `TOKEN_POLICY_REST_FALLBACK=no`.
+- The helper needs PyYAML. It uses the repo `.venv` Python automatically if it exists;
+  otherwise set `LAB_PYTHON=/path/to/python`.
+
 ## Teardown safety
 - Without `CONFIRM_TEARDOWN=yes` the script refuses to run.
 - A cluster or gateway that setup **recreated** (via `RECREATE_CLUSTER` or
