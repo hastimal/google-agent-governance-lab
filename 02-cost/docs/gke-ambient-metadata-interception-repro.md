@@ -58,6 +58,23 @@ The script prints only cluster version, namespace ambient label, `GCPEgressPolic
    - New filter chain `egress-policy-chain-dpv2-1n-cxms-cost-lab-cost-lab-egress-wvh11vfpr2pv` pushed and ACKed cleanly (1 resource, no duplicate matcher NACK).
 4. Re-probed `169.254.169.254`: still returned `HTTP 401` with `x-goog-iap-generated-response: true` and `Error code 1200`.
 
+## In-Place GKE Upgrade Test (Did Not Resolve)
+Upgraded control plane and `default-pool` in place from `1.37.3-gke.1094000` to `1.37.4-gke.1117000` (Rapid channel):
+
+| Component | Before | After |
+|---|---|---|
+| Control plane | `1.37.3-gke.1094000` | `1.37.4-gke.1117000` |
+| Node pool (`default-pool`) | `1.37.3-gke.1094000` | `1.37.4-gke.1117000` |
+| `gke-ambient-nriplugin` | `1.37-gke.26` | `1.37-gke.26` |
+| `gke-ambient-xdsagent` | `1.37-gke.26` | `1.37-gke.27` |
+| `gke-ambient-proxy` | `csm_istio_proxy_20261103.00_p0` | `csm_istio_proxy_20261103.00_p0` |
+
+**Post-upgrade metadata probe (`cost-lab-runner-744bfdc68f-n9zth`):**
+- `PROJECT`: `HTTP 401`, `x-goog-iap-generated-response: true`, `Error code 1200`
+- `TOKEN`: `HTTP 401`, `x-goog-iap-generated-response: true`, `Error code 1200`
+
+Result: **The in-place upgrade to `1.37.4-gke.1117000` did NOT resolve the metadata interception issue.**
+
 ## Impact & Workaround Status
 - **Impact:** Standard Workload Identity / ADC cannot obtain tokens inside the Ambient-enrolled governed workload, blocking live `02-cost` benchmark runs (`run_governed.sh normal` / `all`).
 - **Workaround status:** None confirmed without bypassing Ambient egress or Workload Identity.
