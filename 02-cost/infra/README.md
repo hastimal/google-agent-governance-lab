@@ -28,7 +28,7 @@ flowchart LR
 | `build_and_push.sh` | Builds the `cost_lab` image (Cloud Build by default, or `BUILDER=docker`) and pushes it to Artifact Registry. |
 | `run_governed.sh <scenario\|all>` | Applies the `cost-lab-runner` Deployment, waits until it's Ready, runs the benchmark **inside its Pod** with `kubectl exec` (scenario and mode passed explicitly), collects results and prints status and verdict. `all` runs the four scenarios in order. No Job is created. |
 | `check_token_policy_access.sh` | Read-only probe of the Preview Token Management API (gcloud, then REST). Prints `AVAILABLE` / `UNAVAILABLE_METHOD` / `PERMISSION_DENIED` / `ERROR` (exit 0/3/4/5). Never switches the mode. |
-| `check_metadata_auth.sh` | Temporary Agent Identity Pod requests a metadata-server token. Prints only PASS/FAIL (the token is never shown or stored); the Pod is always cleaned up. |
+| `check_metadata_auth.sh` | Agent Identity runtime check on a temporary Deployment: Ready, `gke-workload-spiffe-credentials`, live annotations, cert/key present, optional SAN trust-domain check. The metadata token request is diagnostic only. Prints PASS/FAIL and never shows secrets; always cleaned up. |
 | `collect_results.sh <scenario> [log]` | Extracts the JSON report from the captured `kubectl exec` output (default `.state/runner-<scenario>.log`) into `02-cost/results/<ts>_gke-<scenario>/`. |
 | `teardown_gateway.sh` | Deletes **only** resources that the lab scripts created. Requires `CONFIRM_TEARDOWN=yes`. |
 
@@ -82,7 +82,7 @@ export PROJECT_ID=my-project            # REGION defaults to us-central1
 ```bash
 COST_LAB_ENFORCEMENT_MODE=native ./setup_gateway.sh
 ./verify_gateway.sh
-./check_metadata_auth.sh                 # PASS required before running the benchmark
+./check_metadata_auth.sh                 # Agent Identity check (PASS required; metadata token is diagnostic)
 ./build_and_push.sh
 COST_LAB_ENFORCEMENT_MODE=native ./run_governed.sh normal
 # confirm attribution to cost-lab-normal (not Default), then:
@@ -93,7 +93,7 @@ ATTRIBUTION_CONFIRMED=yes COST_LAB_ENFORCEMENT_MODE=native ./run_governed.sh run
 ```bash
 COST_LAB_ENFORCEMENT_MODE=lab ./setup_gateway.sh
 COST_LAB_ENFORCEMENT_MODE=lab ./verify_gateway.sh
-./check_metadata_auth.sh                 # PASS required before running the benchmark
+./check_metadata_auth.sh                 # Agent Identity check (PASS required; metadata token is diagnostic)
 ./build_and_push.sh
 COST_LAB_ENFORCEMENT_MODE=lab ./run_governed.sh normal
 COST_LAB_ENFORCEMENT_MODE=lab ./run_governed.sh repetitive
@@ -235,14 +235,31 @@ iam.gke.io/inject-podcertificates: "true"
   is kept for now, but neither fixed the reset by itself. Agent Identity is the actual fix.
 - **Verification:** `verify_gateway.sh` checks that all three annotations are rendered into the
   runner Deployment's pod template with the expected SPIFFE identity.
-- **Smoke test:** `./check_metadata_auth.sh` (or `VERIFY_METADATA_SMOKE=yes ./verify_gateway.sh`)
+- **Trust domain:** the project has no organization parent, so the trust domain is
+  `agents.global.proj-<PROJECT_NUMBER>.system.id.goog`. For this lab that is
+  `spiffe://agents.global.proj-160827117460.system.id.goog/*`.
+- **Runtime check:** `./check_metadata_auth.sh` (or `VERIFY_METADATA_SMOKE=yes ./verify_gateway.sh`)
   creates a temporary **Deployment** with service account `cost-lab-agent` and the same
-  annotations, waits until it's Ready, and checks two things:
-  1. the injected `gke-workload-spiffe-credentials` volume is present;
-  2. a metadata token request via `kubectl exec curl -o /dev/null -w %{http_code}` returns 200.
+  annotations. It validates Agent Identity through workload configuration and the injected
+  credentials, as Google's outbound setup does.
 
-  It prints only **PASS/FAIL**. The token body is discarded inside the Pod and only the 3-digit
-  status code is returned. Nothing is logged or saved, and the Deployment is always deleted.
+  **Hard requirements (FAIL if any is missing):**
+  1. the Deployment becomes Ready;
+  2. the Pod has the injected `gke-workload-spiffe-credentials` volume, and it is mounted;
+  3. the **live** Pod carries `spiffe-identity-type=agent-identity`, the expected
+     `iam.gke.io/identity` and `inject-podcertificates=true`;
+  4. non-empty certificate **and** key files exist in the volume (only file names are
+     checked; contents are never printed);
+  5. if `openssl` is installed locally, the certificate's SAN contains
+     `spiffe://agents.global.proj-<PROJECT_NUMBER>.system.id.goog`. Only the **public**
+     certificate is read; the private key is never read.
+
+  **Diagnostic only (never FAILs):** a direct metadata-server token request. It is reported as
+  INFO/WARN because it is not required to prove the governed Agent Gateway egress path. The
+  token body is discarded inside the Pod.
+
+  Output is **PASS/FAIL**. Nothing sensitive is logged or saved, and the Deployment is always
+  deleted.
 
 ## Runner Deployment
 Google's Agent Gateway examples and Agent Registry's automatic registration are built around

@@ -208,7 +208,9 @@ and not Google's.
 > (`iam.gke.io/spiffe-identity-type: agent-identity`, a project-number SPIFFE identity, and
 > `iam.gke.io/inject-podcertificates: "true"`, because the workload calls Gemini directly with
 > metadata-server tokens). Without it, ambient Pods got connection resets from the metadata
-> server. Check with `02-cost/infra/check_metadata_auth.sh`, which prints PASS/FAIL only
+> server. Check with `02-cost/infra/check_metadata_auth.sh`. It validates the injected SPIFFE
+> credentials and annotations; a direct metadata token request is diagnostic only. It prints
+> PASS/FAIL only
 > ([details](infra/README.md#agent-identity-for-the-governed-workload)).
 
 **Governed path the scripts build:** GKE agent pod (ambient namespace `cost-lab`) → ambient

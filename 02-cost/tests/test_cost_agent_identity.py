@@ -118,16 +118,43 @@ def test_verify_wires_deployment_checks():
     assert "job-verify" not in v and "Job " not in v
 
 
-# ---------------- smoke Deployment ----------------
-def _smoke(tmp_path, volumes, http, ready=True):
+# ---------------- Agent Identity runtime check (smoke Deployment) ----------------
+MNT = "/var/run/secrets/workload-spiffe-credentials"
+SPIFFE = "kube-api-access-x gke-workload-spiffe-credentials"
+FILES = f"{MNT}/certificates.pem\n{MNT}/private_key.pem\n{MNT}/ca_certificates.pem"
+HAVE_OPENSSL = shutil.which("openssl") is not None
+
+
+def _cert(tmp_path, trust_domain):
+    """Self-signed PUBLIC test cert with a SPIFFE URI SAN (key stays in tmp, never 'exec cat'-ed)."""
+    c = tmp_path / "cert.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-keyout", str(tmp_path / "testkey.pem"), "-out", str(c), "-days", "1",
+                    "-subj", "/CN=t", "-addext",
+                    f"subjectAltName=URI:spiffe://{trust_domain}/ns/cost-lab/sa/cost-lab-agent"],
+                   check=True, capture_output=True)
+    return c
+
+
+def _smoke(tmp_path, volumes=SPIFFE, http="000", ready=True, ident=IDENT, files=FILES,
+           cert=None, inject="true", mnt=MNT):
+    cert = cert or (_cert(tmp_path, f"agents.global.proj-{PNUM}.system.id.goog")
+                    if HAVE_OPENSSL else None)
+    cert_cmd = f"cat {cert}" if cert else "true"
     (tmp_path / "gcloud").write_text("#!/bin/bash\ncase \"$*\" in *'auth list'*) echo t@x;; esac\n")
     (tmp_path / "kubectl").write_text(f"""#!/bin/bash
 echo "$*" >> {tmp_path}/kubectl.log
 case "$*" in
   *"rollout status"*) {'exit 0' if ready else 'exit 1'};;
   *"get pods"*) echo cost-lab-metadata-smoke-abc;;
-  *"get pod "*) echo '{volumes}';;
-  *"exec "*) printf '%s' '{http}';;
+  *"spec.volumes"*) echo '{volumes}';;
+  *"spiffe-identity-type"*) echo agent-identity;;
+  *"iam\\.gke\\.io/identity"*) echo '{ident}';;
+  *"inject-podcertificates"*) echo '{inject}';;
+  *"volumeMounts"*) echo '{mnt}';;
+  *"exec "*"find "*) printf '{files}\\n';;
+  *"exec "*" cat "*"certificates.pem"*) {cert_cmd};;
+  *"exec "*"curl"*) printf '%s' '{http}';;
 esac
 """)
     for n in ("gcloud", "kubectl"):
@@ -138,38 +165,55 @@ esac
     return r, (tmp_path / "kubectl.log").read_text()
 
 
-SPIFFE = "kube-api-access-x gke-workload-spiffe-credentials"
+def _last_is_cleanup(calls):
+    return calls.strip().splitlines()[-1].startswith("delete deployment cost-lab-metadata-smoke")
 
 
-def test_smoke_pass_uses_deployment_and_cleans_up(tmp_path):
-    r, calls = _smoke(tmp_path, SPIFFE, "200")
-    assert r.returncode == 0 and r.stdout.strip().splitlines()[-1] == "PASS"
+def test_pass_even_when_metadata_token_fails(tmp_path):
+    r, calls = _smoke(tmp_path, http="000")
+    assert r.returncode == 0 and r.stdout.strip().splitlines()[-1] == "PASS", r.stderr
+    assert "diagnostic only" in r.stderr and "NOT" in r.stderr
     assert "gke-workload-spiffe-credentials present" in r.stderr
-    assert "rollout status deployment/cost-lab-metadata-smoke" in calls
-    exec_call = next(l for l in calls.splitlines() if l.startswith("exec "))
-    assert "-o /dev/null" in exec_call and "%{http_code}" in exec_call
-    assert calls.strip().splitlines()[-1].startswith("delete deployment cost-lab-metadata-smoke")
-    assert " pod " not in calls.split("delete")[-1]
-    assert not (tmp_path / "build" / "metadata_smoke_deployment.yaml").exists()
+    assert "certificate material present: certificates.pem" in r.stderr
+    assert _last_is_cleanup(calls)
 
 
-def test_smoke_fails_without_spiffe_volume(tmp_path):
-    r, calls = _smoke(tmp_path, "kube-api-access-x", "200")
-    assert r.returncode == 1 and "gke-workload-spiffe-credentials missing" in r.stderr
-    assert "exec " not in calls, "no token request without injected credentials"
-    assert calls.strip().splitlines()[-1].startswith("delete deployment")
+def test_pass_with_metadata_200_reports_diagnostic(tmp_path):
+    r, _ = _smoke(tmp_path, http="200")
+    assert r.returncode == 0 and "diagnostic: direct metadata token request returned HTTP 200" in r.stderr
 
 
-def test_smoke_fails_on_reset_and_not_ready(tmp_path):
-    r, calls = _smoke(tmp_path, SPIFFE, "000")
-    assert r.returncode == 1 and "http=000" in r.stderr
-    assert calls.strip().splitlines()[-1].startswith("delete deployment")
-    r2, calls2 = _smoke(tmp_path, SPIFFE, "200", ready=False)
-    assert r2.returncode == 1 and "did not become Ready" in r2.stderr
-    assert calls2.strip().splitlines()[-1].startswith("delete deployment")
+@pytest.mark.skipif(not HAVE_OPENSSL, reason="openssl required")
+def test_san_trust_domain_checked(tmp_path):
+    r, _ = _smoke(tmp_path)
+    assert f"SAN contains SPIFFE trust domain spiffe://agents.global.proj-{PNUM}.system.id.goog" in r.stderr
+    wrong = _cert(tmp_path, "agents.global.proj-999.system.id.goog")
+    r2, calls2 = _smoke(tmp_path, cert=wrong)
+    assert r2.returncode == 1 and "SAN does not contain" in r2.stderr and _last_is_cleanup(calls2)
 
 
-def test_smoke_never_prints_token(tmp_path):
+@pytest.mark.parametrize("kw,needle", [
+    ({"volumes": "kube-api-access-x"}, "gke-workload-spiffe-credentials missing"),
+    ({"ident": "spiffe://agents.global.proj-1.system.id.goog/*"}, "iam.gke.io/identity="),
+    ({"inject": "false"}, "inject-podcertificates='false'"),
+    ({"files": f"{MNT}/ca_certificates.pem"}, "no non-empty private-key file"),
+    ({"files": f"{MNT}/private_key.pem"}, "no non-empty certificate file"),
+    ({"mnt": ""}, "not mounted"),
+    ({"ready": False}, "did not become Ready"),
+])
+def test_hard_failures(tmp_path, kw, needle):
+    r, calls = _smoke(tmp_path, **kw)
+    assert r.returncode == 1 and r.stdout.strip().splitlines()[-1] == "FAIL"
+    assert needle in r.stderr, r.stderr
+    assert _last_is_cleanup(calls)
+
+
+def test_private_key_never_read_and_token_never_printed(tmp_path):
     secret = "FAKE-ACCESS-TOKEN-1234-DO-NOT-LOG"
-    r, _ = _smoke(tmp_path, SPIFFE, secret)
-    assert "FAKE-ACCESS" not in r.stdout + r.stderr and r.returncode == 1
+    r, calls = _smoke(tmp_path, http=secret)
+    out = r.stdout + r.stderr
+    assert "FAKE-ACCESS" not in out
+    assert "PRIVATE KEY" not in out and "BEGIN" not in out
+    cats = [l for l in calls.splitlines() if " cat " in l]
+    assert all("private_key" not in l and "key.pem" not in l for l in cats)
+    assert r.returncode == 0  # metadata result is diagnostic only

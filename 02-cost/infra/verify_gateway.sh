@@ -163,10 +163,10 @@ if gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null | grep
 else fail "no IAM binding for $(wi_principal)"; fi
 if [ "${VERIFY_METADATA_SMOKE:-no}" = yes ] && [ "${K8S_OK:-no}" = yes ]; then
   if "$INFRA_DIR/check_metadata_auth.sh" >/dev/null; then
-    pass "metadata-auth smoke: Agent Identity Pod obtained a metadata token (token not shown)"
-  else fail "metadata-auth smoke FAILED (run check_metadata_auth.sh for details)"; fi
+    pass "Agent Identity check: Ready, $SPIFFE_VOLUME, annotations, cert/key material (metadata token is diagnostic only)"
+  else fail "Agent Identity check FAILED (run check_metadata_auth.sh for details)"; fi
 else
-  warn "metadata-auth smoke not run (creates a temporary Pod; VERIFY_METADATA_SMOKE=yes or ./check_metadata_auth.sh)"
+  warn "Agent Identity runtime check not run (creates a temporary Deployment; VERIFY_METADATA_SMOKE=yes or ./check_metadata_auth.sh)"
 fi
 if [ -s "$IMAGE_FILE" ]; then pass "image recorded: $(cat "$IMAGE_FILE")"
 else warn "no image recorded yet; run build_and_push.sh"; fi
