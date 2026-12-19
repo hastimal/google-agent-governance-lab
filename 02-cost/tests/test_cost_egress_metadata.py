@@ -79,3 +79,16 @@ def test_verify_exclusion_loop_output(tmp_path):
                          capture_output=True, text=True)
     assert f"✘ internal CIDR {META} not in excludeCIDRRanges" in bad.stdout
     assert "FAILS=1" in bad.stdout
+
+
+def test_job_pod_template_bypasses_metadata_server(tmp_path):
+    env = {**os.environ, "PROJECT_ID": "demo", "COST_LAB_ENFORCEMENT_MODE": "lab"}
+    out = tmp_path / "job.yaml"
+    r = subprocess.run(["bash", "-c", f"source ./lib.sh; ACCESS_FILE={tmp_path}/none; "
+                        f"job_vars normal; IMAGE=img; render cost_lab_job.yaml {out}"],
+                       cwd=INFRA, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    job = yaml.safe_load(out.read_text())
+    ann = job["spec"]["template"]["metadata"]["annotations"]
+    assert ann["traffic.sidecar.istio.io/excludeOutboundIPRanges"] == META
+    assert "annotations" not in job["metadata"], "must be on the pod template, not the Job"
