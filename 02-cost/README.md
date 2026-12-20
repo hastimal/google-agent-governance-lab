@@ -1,7 +1,6 @@
 # 02 — Cost: Preventing Runaway Token Spend with Google Agent Gateway
 
-> **Article (in progress):** *Your AI Agent Has a Credit Card: Preventing Runaway Token Spend
-> with Google Agent Gateway*
+> 📝 **Published article:** [Your AI Agent Has a Credit Card: Preventing Runaway Token Spend with Google Agent Gateway](https://dev.to/hjangid/your-ai-agent-has-a-credit-card-preventing-runaway-token-spend-with-google-agent-gateway-5h2g)
 
 An autonomous agent that loops (re-verifying, retrying, or paginating forever) re-sends its
 growing context on **every** model call, so token spend grows much faster than the step
