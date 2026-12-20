@@ -1,0 +1,12 @@
+# GCPBackend: the regional Secure Web Proxy as the egress proxy target for ambient workloads.
+# Must live in the same namespace as the agent workload. Rendered by setup_gateway.sh.
+apiVersion: networking.gke.io/v1
+kind: GCPBackend
+metadata:
+  name: ${SWP_BACKEND_NAME}
+  namespace: ${K8S_NAMESPACE}
+  labels:
+    lab: cost-lab
+spec:
+  serviceUris:
+    - "//networkservices.googleapis.com/projects/${PROJECT_ID}/locations/${REGION}/gateways/${SWP_NAME}"

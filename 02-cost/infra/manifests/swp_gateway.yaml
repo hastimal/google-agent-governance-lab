@@ -1,0 +1,13 @@
+# Secure Web Proxy instance (explicit proxy with frontend mTLS). Rendered by setup_gateway.sh.
+# Note: subnetwork MUST be the standard workload subnet (${SUBNET}), never the REGIONAL_MANAGED_PROXY subnet.
+name: projects/${PROJECT_ID}/locations/${REGION}/gateways/${SWP_NAME}
+type: SECURE_WEB_GATEWAY
+addresses: ["${SWP_ADDRESS}"]
+ports: [443, 80]
+certificateUrls:
+  - "projects/${PROJECT_ID}/locations/${REGION}/certificates/${SWP_CERT_NAME}"
+serverTlsPolicy: projects/${PROJECT_ID}/locations/${REGION}/serverTlsPolicies/${SERVER_TLS_POLICY_NAME}
+gatewaySecurityPolicy: projects/${PROJECT_ID}/locations/${REGION}/gatewaySecurityPolicies/${SWP_POLICY_NAME}
+network: projects/${PROJECT_ID}/global/networks/${NETWORK}
+subnetwork: projects/${PROJECT_ID}/regions/${REGION}/subnetworks/${SUBNET}
+routingMode: EXPLICIT_ROUTING_MODE

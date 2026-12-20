@@ -1,0 +1,45 @@
+# Temporary metadata-auth smoke Deployment (check_metadata_auth.sh). Same namespace, service
+# account and Agent Identity annotations as the governed runner. The container only idles; the
+# script runs curl via `kubectl exec` with the response body discarded (-o /dev/null), so only
+# the HTTP status code is ever returned. No access token is logged or persisted.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${SMOKE_DEPLOYMENT_NAME}
+  namespace: ${K8S_NAMESPACE}
+  labels:
+    lab: cost-lab
+    app: cost-lab-metadata-smoke
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cost-lab-metadata-smoke
+  template:
+    metadata:
+      labels:
+        lab: cost-lab
+        app: cost-lab-metadata-smoke
+      annotations:
+        iam.gke.io/spiffe-identity-type: "agent-identity"
+        iam.gke.io/identity: "spiffe://agents.global.proj-${PROJECT_NUMBER}.system.id.goog/*"
+        iam.gke.io/inject-podcertificates: "true"
+    spec:
+      serviceAccountName: ${K8S_SA}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: smoke
+          image: ${SMOKE_IMAGE}
+          command: ["sh", "-c", "while true; do sleep 3600; done"]
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+            limits: {cpu: "100m", memory: "64Mi"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

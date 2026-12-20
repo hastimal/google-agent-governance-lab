@@ -1,0 +1,38 @@
+# Temporary plain-client Deployment in the ambient namespace (check_swp_connectivity.sh).
+# Has NO Agent Identity annotations and NO Istio sidecar annotations; exercises raw Ambient
+# capture -> GCPEgressPolicy -> GCPBackend -> SWP frontend mTLS -> Agent Gateway AuthzPolicy.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${PLAIN_CLIENT_NAME}
+  namespace: ${K8S_NAMESPACE}
+  labels:
+    lab: cost-lab
+    app: cost-lab-plain-client
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cost-lab-plain-client
+  template:
+    metadata:
+      labels:
+        lab: cost-lab
+        app: cost-lab-plain-client
+    spec:
+      containers:
+        - name: client
+          image: ${SMOKE_IMAGE}
+          command: ["sh", "-c", "while true; do sleep 3600; done"]
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+            limits: {cpu: "100m", memory: "64Mi"}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault

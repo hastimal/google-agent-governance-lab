@@ -1,0 +1,45 @@
+# TokenAggregationPolicy — 02-cost (create this FIRST, before the TokenBudgetPolicy).
+#
+# Assigns each request to a token group from the request header that the governed client
+# sends (COST_LAB_TOKEN_GROUP_HEADER, default "x-cost-lab-token-group"). The value is the
+# scenario's `token_group` in data/scenarios.yaml. Rules are evaluated in order and the
+# FIRST match wins; the final rule with no `match` catches everything else as "Default".
+# Max 10 rules per policy.
+#
+# Replace PROJECT_ID, REGION (the Agent Gateway's region) and GATEWAY_NAME, then:
+#   gcloud alpha network-security token-aggregation-policies import cost-lab-aggregation \
+#     --source=02-cost/policies/token_aggregation_policy.yaml \
+#     --location=REGION --project=PROJECT_ID
+target:
+  resources:
+    - "//networkservices.googleapis.com/projects/PROJECT_ID/locations/REGION/agentGateways/GATEWAY_NAME"
+rules:
+  - tokenGroup: "cost-lab-normal"
+    match:
+      to:
+        destination:
+          headers:
+            - headerField: "x-cost-lab-token-group"
+              value: "cost-lab-normal"
+  - tokenGroup: "cost-lab-repetitive"
+    match:
+      to:
+        destination:
+          headers:
+            - headerField: "x-cost-lab-token-group"
+              value: "cost-lab-repetitive"
+  - tokenGroup: "cost-lab-retry"
+    match:
+      to:
+        destination:
+          headers:
+            - headerField: "x-cost-lab-token-group"
+              value: "cost-lab-retry"
+  - tokenGroup: "cost-lab-runaway"
+    match:
+      to:
+        destination:
+          headers:
+            - headerField: "x-cost-lab-token-group"
+              value: "cost-lab-runaway"
+  - tokenGroup: "Default"

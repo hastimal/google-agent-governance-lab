@@ -1,0 +1,47 @@
+python3 - <<'PY'
+import json, glob
+
+rows = []
+for path in sorted(glob.glob("../results/*_gke-*/summary.json")):
+    with open(path) as f:
+        d = json.load(f)
+    rows.append(d["runs"][0])
+
+latest = {}
+for r in rows:
+    latest[r["scenario"]] = r
+
+order = ["normal", "repetitive", "retry_loop", "runaway"]
+
+print()
+print("LIVE GOVERNED BENCHMARK — GEMINI 3.8 FLASH")
+print("Agent Gateway networking | LAB budget controller")
+print()
+
+print(f'{"Scenario":<13} {"Result":<22} {"Steps":>5} {"Allow":>5} {"Block":>5} {"Tokens":>8} {"Budget":>8} {"p50 ms":>8}')
+print("-" * 90)
+
+for s in order:
+    r = latest[s]
+    status = r["final_status"]
+
+    if r["total_tokens"] > r["budget_tokens"] and not r["blocked_by_budget"]:
+        status = "completed (overshoot)"
+    elif status == "blocked_by_budget":
+        status = "budget blocked"
+
+    print(
+        f'{s:<13} '
+        f'{status:<22} '
+        f'{r["agent_steps"]:>5} '
+        f'{r["requests_allowed"]:>5} '
+        f'{r["requests_blocked"]:>5} '
+        f'{r["total_tokens"]:>8,} '
+        f'{r["budget_tokens"]:>8,} '
+        f'{int(r["latency"]["p50_ms"] or 0):>8,}'
+    )
+
+print()
+print("Budget enforcement: lab_budget_controller")
+print("Google Agent Gateway used for networking; native TokenBudgetPolicy unavailable")
+PY

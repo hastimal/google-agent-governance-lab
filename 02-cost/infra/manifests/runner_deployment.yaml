@@ -1,0 +1,83 @@
+# Long-running governed benchmark runner (replaces the per-scenario Job).
+# Rendered and applied by run_governed.sh; scenarios are executed with `kubectl exec`.
+# The Pod does NOT run the benchmark on startup; it just stays alive (sleep infinity).
+#
+# Network path: this Pod -> ambient networking -> GCPEgressPolicy -> GCPBackend
+#   -> Secure Web Proxy -> self-managed Agent Gateway -> Gemini
+# Auth: Workload Identity via ADC with Agent Identity (pod certificates). No API keys.
+#
+# Agent Registry: the Deployment carries registry.gke.io/functional-type: AGENT so it is
+# recognisable as an agent workload. An agent-card annotation is intentionally OMITTED: the
+# runner exposes no A2A/HTTP endpoint for a card to describe, and the lab must not depend on
+# Preview registration behaviour. See infra/README.md "Runner Deployment".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${RUNNER_NAME}
+  namespace: ${K8S_NAMESPACE}
+  labels:
+    lab: cost-lab
+    app: cost-lab-runner
+    registry.gke.io/functional-type: "AGENT"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cost-lab-runner
+  strategy:
+    type: Recreate                 # never two runners sharing a token pool
+  template:
+    metadata:
+      labels:
+        lab: cost-lab
+        app: cost-lab-runner${RUNNER_IDENTITY_ANNOTATIONS_YAML}
+    spec:
+      serviceAccountName: ${K8S_SA}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cost-lab
+          image: ${IMAGE}
+          imagePullPolicy: IfNotPresent
+          command: ["sleep", "infinity"]      # benchmark runs only via kubectl exec
+          env:
+            - name: COST_LAB_GATEWAY_MODE
+              value: "regional_endpoint"
+            - name: COST_LAB_GATEWAY_REGION
+              value: "${REGION}"
+            - name: GOOGLE_CLOUD_PROJECT
+              value: "${PROJECT_ID}"
+            - name: GOOGLE_CLOUD_LOCATION
+              value: "${REGION}"
+            - name: GOOGLE_GENAI_USE_ENTERPRISE
+              value: "true"
+            - name: COST_LAB_MODEL
+              value: "${COST_LAB_MODEL}"
+            - name: COST_LAB_THINKING_LEVEL
+              value: "${COST_LAB_THINKING_LEVEL}"
+            # defaults only; run_governed.sh passes the mode explicitly on every exec
+            - name: COST_LAB_ENFORCEMENT_MODE
+              value: "${ENFORCEMENT_MODE}"
+            - name: COST_LAB_NATIVE_TOKEN_POLICY_AVAILABLE
+              value: "${NATIVE_TOKEN_POLICY_AVAILABLE}"
+            # Explicit runtime-bound-token choice (Path B default: false -> regional endpoint
+            # ${REGION}-aiplatform.googleapis.com; Path A: true -> ${REGION}-aiplatform.mtls.googleapis.com).
+            - name: GOOGLE_API_ENABLE_RUNTIME_BOUND_TOKEN
+              value: "${ENABLE_RUNTIME_BOUND_TOKEN}"
+          resources:
+            requests: {cpu: "250m", memory: "512Mi"}
+            limits: {cpu: "500m", memory: "512Mi"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp                  # writable scratch (results) with a read-only root fs
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

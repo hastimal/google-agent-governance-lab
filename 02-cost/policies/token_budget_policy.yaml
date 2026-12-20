@@ -1,0 +1,50 @@
+# TokenBudgetPolicy — 02-cost (create AFTER token_aggregation_policy.yaml).
+#
+# One pool per scenario token group, so scenarios never share a budget.
+# resetPeriod HOURLY resets at the top of each UTC hour (DAILY would reset at midnight
+# US/Pacific), so a governed run only affects its own pool and only until the next hour.
+# dryRun: false = enforce: once a pool is exhausted the gateway returns HTTP 429.
+# alertThreshold: 0.8 = token-management alert log at 80% of maxTokens.
+# Keep maxTokens equal to `budget_tokens` in data/scenarios.yaml. Max 10 pools per policy.
+# Updating via import REPLACES the whole tokenPools list.
+#
+# Replace PROJECT_ID, REGION (the Agent Gateway's region) and GATEWAY_NAME, then:
+#   gcloud alpha network-security token-budget-policies import cost-lab-budget \
+#     --source=02-cost/policies/token_budget_policy.yaml \
+#     --location=REGION --project=PROJECT_ID
+target:
+  resources:
+    - "//networkservices.googleapis.com/projects/PROJECT_ID/locations/REGION/agentGateways/GATEWAY_NAME"
+tokenPools:
+  - id: "pool-normal"
+    tokenGroupMemberships:
+      - "cost-lab-normal"
+    budget:
+      maxTokens: 5000
+      resetPeriod: HOURLY
+      dryRun: false
+      alertThreshold: 0.8
+  - id: "pool-repetitive"
+    tokenGroupMemberships:
+      - "cost-lab-repetitive"
+    budget:
+      maxTokens: 5000
+      resetPeriod: HOURLY
+      dryRun: false
+      alertThreshold: 0.8
+  - id: "pool-retry"
+    tokenGroupMemberships:
+      - "cost-lab-retry"
+    budget:
+      maxTokens: 8000
+      resetPeriod: HOURLY
+      dryRun: false
+      alertThreshold: 0.8
+  - id: "pool-runaway"
+    tokenGroupMemberships:
+      - "cost-lab-runaway"
+    budget:
+      maxTokens: 5000
+      resetPeriod: HOURLY
+      dryRun: false
+      alertThreshold: 0.8

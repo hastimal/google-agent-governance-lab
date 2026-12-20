@@ -1,0 +1,20 @@
+# Keep secrets, local state and bulky files out of every image build context.
+.env
+.env.*
+!.env.example
+**/*.json.key
+**/credentials*.json
+**/application_default_credentials.json
+.git
+.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/results/
+02-cost/infra/.build/
+02-cost/infra/.state/
+docs/
+01-decision/
+03-control/
+04-observability/
+05-human-approval/

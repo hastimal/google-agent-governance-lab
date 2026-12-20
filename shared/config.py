@@ -49,7 +49,7 @@ class Settings:
     project_id: str = field(default_factory=lambda: os.getenv("GOOGLE_CLOUD_PROJECT", ""))
     location: str = field(default_factory=lambda: os.getenv("GOOGLE_CLOUD_LOCATION", "global"))
     use_enterprise: bool = field(default_factory=_resolve_enterprise)
-    api_key: str = field(default_factory=lambda: os.getenv("GOOGLE_API_KEY", ""))
+    api_key: str = field(default_factory=lambda: os.getenv("GOOGLE_API_KEY", ""), repr=False)
 
     # Models
     generative_model: str = field(

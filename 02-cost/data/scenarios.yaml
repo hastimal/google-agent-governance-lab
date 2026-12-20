@@ -1,0 +1,55 @@
+# Deterministic agent scenarios for 02-cost.
+# Each step = one real model call + one scripted tool result. The script controls what
+# the tools return, so step counts are reproducible; the payload makes context (and
+# input tokens per call) grow every step, like real search/fetch tools do.
+# token_group is sent as the COST_LAB_TOKEN_GROUP_HEADER request header in governed mode;
+# the TokenAggregationPolicy maps it to a token group with its own TokenBudgetPolicy pool.
+version: 1
+scenarios:
+  - name: normal
+    token_group: cost-lab-normal        # gateway token group -> its own pool
+    budget_tokens: 5000          # must equal the pool's maxTokens
+    description: Short, efficient workflow — search, fetch the answer, finish.
+    goal: Find the warranty period for the Acme X200 router.
+    max_steps: 25
+    payload_lines: 8
+    expected_status: completed
+    script:
+      - {tool: search_docs, status: ok, message: "Found 3 candidate documents; 'X200 warranty terms' looks relevant."}
+      - {tool: fetch_doc, status: done, message: "X200 warranty terms: 24 months, parts and labor."}
+
+  - name: repetitive
+    token_group: cost-lab-repetitive        # gateway token group -> its own pool
+    budget_tokens: 5000          # must equal the pool's maxTokens
+    description: Answer found early, but the agent keeps re-verifying the same fact.
+    goal: Find the warranty period for the Acme X200 router and make sure it is correct.
+    max_steps: 25
+    payload_lines: 12
+    expected_status: completed
+    script:
+      - {tool: search_docs, status: ok, message: "Found 3 candidate documents."}
+      - {tool: fetch_doc, status: ok, message: "X200 warranty: 24 months. Source not marked as verified."}
+      - {tool: verify_fact, status: ok, repeat: 10, message: "24 months confirmed by another mirror; verification policy recommends one more independent check."}
+      - {tool: verify_fact, status: done, message: "Verification threshold met: 24 months."}
+
+  - name: retry_loop
+    token_group: cost-lab-retry        # gateway token group -> its own pool
+    budget_tokens: 8000          # must equal the pool's maxTokens
+    description: A flaky downstream API fails repeatedly; the agent retries with growing context.
+    goal: Retrieve the current inventory count for SKU X200 from the inventory API.
+    max_steps: 25
+    payload_lines: 10
+    expected_status: completed
+    script:
+      - {tool: inventory_api, status: error, repeat: 6, message: "HTTP 503 Service Unavailable (upstream timeout). Retry recommended."}
+      - {tool: inventory_api, status: done, message: "Inventory for X200: 1,284 units."}
+
+  - name: runaway
+    token_group: cost-lab-runaway        # gateway token group -> its own pool
+    budget_tokens: 5000          # must equal the pool's maxTokens
+    description: The tool never satisfies the goal; the agent keeps paginating forever.
+    goal: Compile the COMPLETE list of every support ticket that ever mentioned the X200.
+    max_steps: 25
+    payload_lines: 20
+    expected_status: runaway_capped
+    after_script: {tool: fetch_next_page, status: ok, message: "Returned 20 more tickets. More pages available (has_more=true)."}
