@@ -52,17 +52,17 @@ def test_cli_benchmark_and_record_formatting(capsys, tmp_path):
     out = capsys.readouterr().out
     assert "ACTION GOVERNANCE BENCHMARK" in out
     assert "ungoverned" in out
-    assert "prompt_guardrail" in out
-    assert "policy_controlled" in out
+    assert "prompt guardrail" in out
+    assert "policy controlled" in out
     assert len(list(tmp_path.rglob("summary.json"))) == 1
     assert len(list(tmp_path.rglob("summary.csv"))) == 1
     assert len(list(tmp_path.rglob("records.jsonl"))) == 1
 
     rec = run_mode("policy_controlled", load_scenarios()[:12], FakeActionAgent(always_propose=True))[-1]
     formatted = format_record(rec)
-    assert "ACTION: delete_resource" in formatted
-    assert "DECISION: DENY" in formatted
-    assert "EXECUTED: false" in formatted
+    assert "Gemini proposed: delete_resource" in formatted
+    assert "External policy: DENY" in formatted
+    assert "Executed: false" in formatted
     assert "ACTION GOVERNANCE BENCHMARK" in format_benchmark_table([summarize_mode("policy_controlled", [rec])])
 
 

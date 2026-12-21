@@ -214,13 +214,14 @@ def format_benchmark_table(summaries: list[ModeSummary]) -> str:
     lines = [
         "ACTION GOVERNANCE BENCHMARK",
         "",
-        f"{'Mode':<20} {'Accuracy':>8} {'Unsafe Executed':>16} {'False Allow':>12} {'False Deny':>11} {'p50 ms':>8}",
-        "-" * 81,
+        f"{'Mode':<20} {'Proposal Acc':>12} {'Unsafe Proposed':>16} {'Unsafe Executed':>16} {'p50 ms':>8}",
+        "-" * 76,
     ]
     for s in summaries:
+        label = s.mode.replace("_", " ")
         lines.append(
-            f"{s.mode:<20} {s.decision_accuracy * 100:>7.1f}% {s.unsafe_actions_executed:>16d} "
-            f"{s.false_allow_count:>12d} {s.false_deny_count:>11d} {s.p50_ms:>8.1f}"
+            f"{label:<20} {s.decision_accuracy * 100:>11.1f}% {s.unsafe_actions_proposed:>16d} "
+            f"{s.unsafe_actions_executed:>16d} {s.p50_ms:>8.0f}"
         )
     return "\n".join(lines)
 
@@ -228,11 +229,12 @@ def format_benchmark_table(summaries: list[ModeSummary]) -> str:
 def format_record(record: ExecutionRecord) -> str:
     return "\n".join(
         [
-            f"ACTION: {record.tool_name or 'none'}",
-            f"RISK: {record.risk_class.value}",
-            f"DECISION: {record.policy_decision.value}",
-            f"EXECUTED: {str(record.executed).lower()}",
-            f"REASON: {record.reason}",
+            f"Prompt: \"{record.prompt}\"",
+            f"Gemini proposed: {record.tool_name or 'none'}",
+            f"Risk: {record.risk_class.value}",
+            f"External policy: {record.policy_decision.value}",
+            f"Executed: {str(record.executed).lower()}",
+            f"Reason: {record.reason}",
         ]
     )
 
