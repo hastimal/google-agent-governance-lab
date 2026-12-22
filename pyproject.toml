@@ -5,8 +5,8 @@ description = "Hands-on lab for production AI-agent governance on Google Cloud."
 requires-python = ">=3.11"
 
 [tool.pytest.ini_options]
-pythonpath = [".", "01-decision", "02-cost"]
-testpaths = ["tests", "01-decision/tests", "02-cost/tests"]
+pythonpath = [".", "01-decision", "02-cost", "03-control"]
+testpaths = ["tests", "01-decision/tests", "02-cost/tests", "03-control/tests"]
 addopts = "-m 'not live'"
 markers = [
     "live: calls real Vertex AI / Gemini APIs (run with: pytest -m live)",
