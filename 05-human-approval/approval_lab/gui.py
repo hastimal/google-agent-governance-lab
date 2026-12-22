@@ -1,7 +1,7 @@
 """Streamlit Human Approval Console for 05-approval.
 
 Run with:
-    PYTHONPATH=05-approval:03-control:. streamlit run 05-approval/approval_lab/gui.py
+    PYTHONPATH=05-human-approval:03-control:. streamlit run 05-human-approval/approval_lab/gui.py
 """
 
 from __future__ import annotations
