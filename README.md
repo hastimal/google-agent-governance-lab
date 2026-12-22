@@ -19,7 +19,7 @@ A hands-on lab for experimenting with production AI-agent governance on Google C
 | 1 | [01-decision](01-decision/) | [I Replaced LLM Calls Inside an AI Agent with Gemini Decision 2 — Here’s What Happened](https://dev.to/hjangid/i-replaced-llm-calls-inside-an-ai-agent-with-gemini-decision-2-heres-what-happened-4ol7) | ✅ Published |
 | 2 | [02-cost](02-cost/) | [Your AI Agent Has a Credit Card: Preventing Runaway Token Spend with Google Agent Gateway](https://dev.to/hjangid/your-ai-agent-has-a-credit-card-preventing-runaway-token-spend-with-google-agent-gateway-5h2g) | ✅ Published |
 | 3 | [03-control](03-control/) | [My AI Agent Wanted to Delete It. I Made the Infrastructure Say No.](https://dev.to/hjangid/my-ai-agent-wanted-to-delete-it-i-made-the-infrastructure-say-no-f6l) | ✅ Published |
-| 4 | [04-observe](04-observe/) | Can You Observe Why an AI Agent Made a Decision? | 🚧 In progress |
+| 4 | [04-observability](04-observability/) | Can You Observe Why an AI Agent Made a Decision? | 🚧 In progress |
 | 5 | 05-human-approval | When Should an AI Agent Ask a Human? Building Confidence-Aware Approval Gates | Planned |
 
 ## Branch strategy
