@@ -1,5 +1,9 @@
 # 04 — Observe: Reconstructing Why a Gemini Agent Acted (OpenTelemetry)
 
+> 📝 **Published article:** [My AI Agent Took an Action. With OpenTelemetry, Could I Prove Why?](https://dev.to/hjangid/my-ai-agent-took-an-action-with-opentelemetry-could-i-prove-why-1998) · **Status:** ✅ Complete
+
+> **Key takeaway:** Seeing what happened is not the same as knowing why it happened.
+
 > **Question:** After an AI agent executes (or refuses) a risky action, can you reconstruct
 > **exactly** what it proposed, what risk class it matched, what the policy decided, and why —
 > strictly from recorded telemetry?
