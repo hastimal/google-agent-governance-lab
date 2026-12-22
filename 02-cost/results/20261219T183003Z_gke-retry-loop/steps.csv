@@ -1,0 +1,9 @@
+mode,scenario,step,status,tool,tool_status,input_tokens,output_tokens,thinking_tokens,step_tokens,cumulative_tokens,latency_ms,transport_retries,tool_retry,http_status,enforced_by,error,budget_tokens,tokens_consumed,budget_remaining,blocked_by_budget,enforcement_mode,native_token_policy_available
+governed,retry_loop,1,ok,inventory_api,error,113,44,20,177,177,2196.205,0,False,200,,,8000,177,7823,False,lab,unknown
+governed,retry_loop,2,ok,inventory_api,error,401,49,0,450,627,1678.173,0,True,200,,,8000,627,7373,False,lab,unknown
+governed,retry_loop,3,ok,inventory_api,error,701,46,24,771,1398,5031.115,0,True,200,,,8000,1398,6602,False,lab,unknown
+governed,retry_loop,4,ok,inventory_api,error,998,78,54,1130,2528,13441.764,0,True,200,,,8000,2528,5472,False,lab,unknown
+governed,retry_loop,5,ok,inventory_api,error,1318,75,43,1436,3964,2407.555,0,True,200,,,8000,3964,4036,False,lab,unknown
+governed,retry_loop,6,ok,inventory_api,error,1639,74,24,1737,5701,1739.561,0,True,200,,,8000,5701,2299,False,lab,unknown
+governed,retry_loop,7,ok,inventory_api,done,1959,59,96,2114,7815,2470.197,0,True,200,,,8000,7815,185,False,lab,unknown
+governed,retry_loop,8,ok,,,2270,60,38,2368,10183,2437.777,0,False,200,,,8000,10183,0,False,lab,unknown

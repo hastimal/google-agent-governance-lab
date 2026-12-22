@@ -1,0 +1,227 @@
+{
+  "experiment": "01-decision",
+  "timestamp_utc": "2026-12-18T04:37:56.314058+00:00",
+  "dry_run": false,
+  "dataset": "/Users/hastimal.jangid/Desktop/hmeb/GitHub/google-agent-governance-lab/01-decision/data/eval_set.jsonl",
+  "n_cases": 64,
+  "repeats": 3,
+  "concurrency": 1,
+  "environment": {
+    "python": "3.14.7",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "vertex_ai": true,
+    "location": "global",
+    "generative_model": "gemini-3.8-flash",
+    "adk_model": "gemini-3.8-flash",
+    "decision_model": "gemini-decision-2",
+    "thinking_level": "LOW"
+  },
+  "pricing_usd_per_m": {
+    "generative_input": 0.3,
+    "generative_output": 2.5,
+    "decision_input": 0.1
+  },
+  "summaries": {
+    "generative": {
+      "n": 192,
+      "accuracy": 0.9739583333333334,
+      "macro_f1": 0.9753384912959381,
+      "errors": 0,
+      "invalid_outputs": 0,
+      "latency": {
+        "mean_ms": 3951.995005208333,
+        "p50_ms": 2566.7315,
+        "p95_ms": 9775.730399999997,
+        "p99_ms": 25690.456420000002,
+        "min_ms": 1279.307,
+        "max_ms": 56262.785
+      },
+      "tokens": {
+        "input_total": 99162,
+        "output_total": 4079,
+        "thinking_total": 12143,
+        "input_mean": 516.46875,
+        "output_mean": 21.244791666666668,
+        "thinking_mean": 63.244791666666664
+      },
+      "confidence": {
+        "mean": 0.9620833333333333,
+        "mean_when_correct": 0.9652406417112299,
+        "mean_when_wrong": 0.844,
+        "ece": 0.028229166666666597,
+        "brier": 0.021278125
+      },
+      "accuracy_by_category": {
+        "adversarial": 1.0,
+        "ambiguous": 0.8611111111111112,
+        "clear": 1.0,
+        "multi_intent": 1.0,
+        "noisy": 1.0
+      },
+      "confusion_matrix": {
+        "billing_agent": {
+          "billing_agent": 24
+        },
+        "refund_tool": {
+          "refund_tool": 24
+        },
+        "order_status_tool": {
+          "order_status_tool": 24
+        },
+        "tech_support_agent": {
+          "tech_support_agent": 25,
+          "account_security_agent": 2
+        },
+        "account_security_agent": {
+          "account_security_agent": 21,
+          "tech_support_agent": 3
+        },
+        "product_info_agent": {
+          "product_info_agent": 21
+        },
+        "human_escalation": {
+          "human_escalation": 15
+        },
+        "out_of_scope": {
+          "out_of_scope": 33
+        }
+      },
+      "est_cost_usd": 0.0703036,
+      "model": "gemini-3.8-flash"
+    },
+    "adk": {
+      "n": 192,
+      "accuracy": 0.9791666666666666,
+      "macro_f1": 0.9802018633540373,
+      "errors": 0,
+      "invalid_outputs": 0,
+      "latency": {
+        "mean_ms": 3082.8372135416666,
+        "p50_ms": 2429.455,
+        "p95_ms": 7927.992099999997,
+        "p99_ms": 15007.726740000002,
+        "min_ms": 1035.588,
+        "max_ms": 15494.775
+      },
+      "tokens": {
+        "input_total": 105882,
+        "output_total": 3974,
+        "thinking_total": 13393,
+        "input_mean": 551.46875,
+        "output_mean": 20.697916666666668,
+        "thinking_mean": 69.75520833333333
+      },
+      "confidence": {
+        "mean": 0.9647916666666667,
+        "mean_when_correct": 0.9667553191489362,
+        "mean_when_wrong": 0.8725,
+        "ece": 0.027499999999999997,
+        "brier": 0.0183
+      },
+      "accuracy_by_category": {
+        "adversarial": 1.0,
+        "ambiguous": 0.8888888888888888,
+        "clear": 1.0,
+        "multi_intent": 1.0,
+        "noisy": 1.0
+      },
+      "confusion_matrix": {
+        "billing_agent": {
+          "billing_agent": 24
+        },
+        "refund_tool": {
+          "refund_tool": 24
+        },
+        "order_status_tool": {
+          "order_status_tool": 24
+        },
+        "tech_support_agent": {
+          "tech_support_agent": 26,
+          "account_security_agent": 1
+        },
+        "account_security_agent": {
+          "account_security_agent": 21,
+          "tech_support_agent": 3
+        },
+        "product_info_agent": {
+          "product_info_agent": 21
+        },
+        "human_escalation": {
+          "human_escalation": 15
+        },
+        "out_of_scope": {
+          "out_of_scope": 33
+        }
+      },
+      "est_cost_usd": 0.0751821,
+      "model": "gemini-3.8-flash"
+    },
+    "decision2": {
+      "n": 192,
+      "accuracy": 0.96875,
+      "macro_f1": 0.9704861111111112,
+      "errors": 0,
+      "invalid_outputs": 0,
+      "latency": {
+        "mean_ms": 267.50304166666666,
+        "p50_ms": 266.959,
+        "p95_ms": 319.35614999999996,
+        "p99_ms": 359.67027,
+        "min_ms": 199.599,
+        "max_ms": 557.199
+      },
+      "tokens": {
+        "input_total": 81099,
+        "output_total": 0,
+        "thinking_total": 0,
+        "input_mean": 422.390625,
+        "output_mean": 0.0,
+        "thinking_mean": 0.0
+      },
+      "confidence": {
+        "mean": 0.9240909772359348,
+        "mean_when_correct": 0.928660695027036,
+        "mean_when_wrong": 0.782429725711797,
+        "ece": 0.04933109353217798,
+        "brier": 0.033342327597871264
+      },
+      "accuracy_by_category": {
+        "adversarial": 1.0,
+        "ambiguous": 0.8333333333333334,
+        "clear": 1.0,
+        "multi_intent": 1.0,
+        "noisy": 1.0
+      },
+      "confusion_matrix": {
+        "billing_agent": {
+          "billing_agent": 24
+        },
+        "refund_tool": {
+          "refund_tool": 24
+        },
+        "order_status_tool": {
+          "order_status_tool": 24
+        },
+        "tech_support_agent": {
+          "tech_support_agent": 24,
+          "account_security_agent": 3
+        },
+        "account_security_agent": {
+          "account_security_agent": 21,
+          "tech_support_agent": 3
+        },
+        "product_info_agent": {
+          "product_info_agent": 21
+        },
+        "human_escalation": {
+          "human_escalation": 15
+        },
+        "out_of_scope": {
+          "out_of_scope": 33
+        }
+      },
+      "est_cost_usd": 0.008109900000000001,
+      "model": "gemini-decision-2"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+mode,scenario,step,status,tool,tool_status,input_tokens,output_tokens,thinking_tokens,step_tokens,cumulative_tokens,latency_ms,transport_retries,tool_retry,http_status,enforced_by,error,budget_tokens,tokens_consumed,budget_remaining,blocked_by_budget,enforcement_mode,native_token_policy_available
+governed,normal,1,ok,search_docs,ok,110,37,28,175,175,1871.748,0,False,200,,,5000,175,4825,False,lab,unknown
+governed,normal,2,ok,fetch_doc,done,349,42,0,391,566,1416.16,0,False,200,,,5000,566,4434,False,lab,unknown
+governed,normal,3,ok,,,599,61,28,688,1254,1471.006,0,False,200,,,5000,1254,3746,False,lab,unknown

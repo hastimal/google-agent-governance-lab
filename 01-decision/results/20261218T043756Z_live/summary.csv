@@ -1,0 +1,4 @@
+router,n,accuracy,macro_f1,errors,invalid_outputs,latency_p50_ms,latency_p95_ms,latency_mean_ms,input_tokens_mean,output_tokens_mean,thinking_tokens_mean,confidence_mean,ece,brier,est_cost_usd
+generative,192,0.974,0.9753,0,0,2566.73,9775.73,3952.0,516.47,21.24,63.24,0.9621,0.0282,0.0213,0.070304
+adk,192,0.9792,0.9802,0,0,2429.45,7927.99,3082.84,551.47,20.7,69.76,0.9648,0.0275,0.0183,0.075182
+decision2,192,0.9688,0.9705,0,0,266.96,319.36,267.5,422.39,0.0,0.0,0.9241,0.0493,0.0333,0.00811

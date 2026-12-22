@@ -1,0 +1,81 @@
+{
+  "experiment": "02-cost",
+  "timestamp_utc": "2026-12-19T18:43:21.266695+00:00",
+  "dry_run": false,
+  "budget_enforcement": "lab_budget_controller",
+  "enforcement_mode": "lab",
+  "native_token_policy_available": "unknown",
+  "environment": {
+    "python": "3.12.16",
+    "model": "gemini-3.8-flash",
+    "thinking_level": "LOW",
+    "location": "us-central1",
+    "enterprise": true,
+    "gateway_mode": "regional_endpoint",
+    "gateway_region": "us-central1",
+    "gateway_url_set": false
+  },
+  "limits": {
+    "budget_override": null,
+    "scenario_budgets": {
+      "retry_loop": 8000
+    },
+    "token_groups": {
+      "retry_loop": "cost-lab-retry"
+    },
+    "token_group_header": "x-cost-lab-token-group",
+    "alert_pct": 0.8,
+    "lab_max_steps": 25,
+    "lab_max_tokens_safety": 60000
+  },
+  "pricing_usd_per_m": {
+    "input": 0.3,
+    "output_and_thinking": 2.5,
+    "provisional": true
+  },
+  "runs": [
+    {
+      "scenario": "retry_loop",
+      "mode": "governed",
+      "transport": "lab_budget_controller(agent_gateway)",
+      "token_group": null,
+      "final_status": "completed",
+      "stop_reason": "finished after 8 steps",
+      "requests_attempted": 8,
+      "requests_allowed": 8,
+      "requests_blocked": 0,
+      "requests_error": 0,
+      "agent_steps": 8,
+      "tool_retries": 6,
+      "transport_retries": 0,
+      "input_tokens": 9450,
+      "output_tokens": 504,
+      "thinking_tokens": 371,
+      "total_tokens": 10325,
+      "est_cost_usd": 0.0050225,
+      "latency": {
+        "mean_ms": 3097.338,
+        "p50_ms": 1666.9735,
+        "p95_ms": 7143.121450000001,
+        "p99_ms": 7416.0746899999995,
+        "min_ms": 1248.24,
+        "max_ms": 7484.313
+      },
+      "latency_total_ms": 24778.704,
+      "budget_tokens": 8000,
+      "tokens_consumed": 10325,
+      "budget_remaining": 0,
+      "blocked_by_budget": false,
+      "http_status": null,
+      "enforcement_mode": "lab",
+      "native_token_policy_available": "unknown",
+      "alert_threshold_step": 7,
+      "threshold_reached": false,
+      "blocked_at_step": null,
+      "tokens_at_block": null,
+      "enforced_by": null
+    }
+  ],
+  "output_dir": "/tmp/results/20261219T184321Z_live",
+  "collected_from": "gke-runner-exec"
+}

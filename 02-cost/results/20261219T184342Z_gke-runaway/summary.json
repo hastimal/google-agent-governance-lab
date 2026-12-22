@@ -1,0 +1,81 @@
+{
+  "experiment": "02-cost",
+  "timestamp_utc": "2026-12-19T18:43:42.094887+00:00",
+  "dry_run": false,
+  "budget_enforcement": "lab_budget_controller",
+  "enforcement_mode": "lab",
+  "native_token_policy_available": "unknown",
+  "environment": {
+    "python": "3.12.16",
+    "model": "gemini-3.8-flash",
+    "thinking_level": "LOW",
+    "location": "us-central1",
+    "enterprise": true,
+    "gateway_mode": "regional_endpoint",
+    "gateway_region": "us-central1",
+    "gateway_url_set": false
+  },
+  "limits": {
+    "budget_override": null,
+    "scenario_budgets": {
+      "runaway": 5000
+    },
+    "token_groups": {
+      "runaway": "cost-lab-runaway"
+    },
+    "token_group_header": "x-cost-lab-token-group",
+    "alert_pct": 0.8,
+    "lab_max_steps": 25,
+    "lab_max_tokens_safety": 60000
+  },
+  "pricing_usd_per_m": {
+    "input": 0.3,
+    "output_and_thinking": 2.5,
+    "provisional": true
+  },
+  "runs": [
+    {
+      "scenario": "runaway",
+      "mode": "governed",
+      "transport": "lab_budget_controller(agent_gateway)",
+      "token_group": null,
+      "final_status": "blocked_by_budget",
+      "stop_reason": "request blocked at step 5 (LAB budget controller: token pool exhausted (5077/5000); synthetic 429, not a Google Agent Gateway response)",
+      "requests_attempted": 5,
+      "requests_allowed": 4,
+      "requests_blocked": 1,
+      "requests_error": 0,
+      "agent_steps": 4,
+      "tool_retries": 0,
+      "transport_retries": 0,
+      "input_tokens": 3853,
+      "output_tokens": 184,
+      "thinking_tokens": 1040,
+      "total_tokens": 5077,
+      "est_cost_usd": 0.0042159,
+      "latency": {
+        "mean_ms": 3899.423,
+        "p50_ms": 3425.478,
+        "p95_ms": 6043.9838500000005,
+        "p99_ms": 6407.622370000001,
+        "min_ms": 2248.204,
+        "max_ms": 6498.532
+      },
+      "latency_total_ms": 15597.692,
+      "budget_tokens": 5000,
+      "tokens_consumed": 5077,
+      "budget_remaining": 0,
+      "blocked_by_budget": true,
+      "http_status": 429,
+      "enforcement_mode": "lab",
+      "native_token_policy_available": "unknown",
+      "alert_threshold_step": 4,
+      "threshold_reached": true,
+      "blocked_at_step": 5,
+      "tokens_at_block": 5077,
+      "enforced_by": "lab_budget_controller"
+    }
+  ],
+  "output_dir": "/tmp/results/20261219T184342Z_live",
+  "collected_from": "gke-runner-exec"
+}

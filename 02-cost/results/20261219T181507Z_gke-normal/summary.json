@@ -1,0 +1,81 @@
+{
+  "experiment": "02-cost",
+  "timestamp_utc": "2026-12-19T18:15:06.512990+00:00",
+  "dry_run": false,
+  "budget_enforcement": "lab_budget_controller",
+  "enforcement_mode": "lab",
+  "native_token_policy_available": "unknown",
+  "environment": {
+    "python": "3.12.16",
+    "model": "gemini-3.8-flash",
+    "thinking_level": "LOW",
+    "location": "us-central1",
+    "enterprise": true,
+    "gateway_mode": "regional_endpoint",
+    "gateway_region": "us-central1",
+    "gateway_url_set": false
+  },
+  "limits": {
+    "budget_override": null,
+    "scenario_budgets": {
+      "normal": 5000
+    },
+    "token_groups": {
+      "normal": "cost-lab-normal"
+    },
+    "token_group_header": "x-cost-lab-token-group",
+    "alert_pct": 0.8,
+    "lab_max_steps": 25,
+    "lab_max_tokens_safety": 60000
+  },
+  "pricing_usd_per_m": {
+    "input": 0.3,
+    "output_and_thinking": 2.5,
+    "provisional": true
+  },
+  "runs": [
+    {
+      "scenario": "normal",
+      "mode": "governed",
+      "transport": "lab_budget_controller(agent_gateway)",
+      "token_group": null,
+      "final_status": "error",
+      "stop_reason": "ClientError: 403 PERMISSION_DENIED. {'error': {'code': 403, 'message': \"Permission 'aiplatform.endpoints.predict' denied on resource '//aiplatform.googleapis.com/projects/active-dahlia-518102-m3/locations/us-central1/publishers/google/models/gemini-3.8-flash' (or it may not exist). Remediate access with this Troubleshooter URL or share it with your administrator - https://console.cloud.google.com/iam-admin/troubleshooter/summary;errorId=CiQwMWEyOGY4My1jMjA5LTcyMDktYThmNy0zNTQ0MDA3MGUxNWQSYHByb2plY3RzL2FjdGl2ZS1kYWhsaWEtNTE4MTAyLW0zL2xvY2F0aW9ucy91cy1jZW50cmFsMS9wdWJsaXNoZXJzL2dvb2dsZS9tb2RlbHMvZ2VtaW5pLTMuOC1mbGFzaA%3D%3D .\", 'status': 'PERMISSION_DENIED', 'details': [{'@type': 'type.googleapis.com/google.rpc.ErrorInfo', 'reason': 'IAM_PERMISSION_DENIED', 'domain': 'aiplatform.googleapis.com', 'metadata': {'permission': 'aiplatform.endpoints.predict', 'resource': 'projects/active-dahlia-518102-m3/locations/us-central1/publishers/google/models/gemini-3.8-flash', 'troubleshooter_url': 'https://console.cloud.google.com/iam-admin/troubleshooter/summary;errorId=CiQwMWEyOGY4My1jMjA5LTcyMDktYThmNy0zNTQ0MDA3MGUxNWQSYHByb2plY3RzL2FjdGl2ZS1kYWhsaWEtNTE4MTAyLW0zL2xvY2F0aW9ucy91cy1jZW50cmFsMS9wdWJsaXNoZXJzL2dvb2dsZS9tb2RlbHMvZ2VtaW5pLTMuOC1mbGFzaA%3D%3D', 'error_info_id': 'CiQwMWEyOGY4My1jMjA5LTcyMDktYThmNy0zNTQ0MDA3MGUxNWQSYHByb2plY3RzL2FjdGl2ZS1kYWhsaWEtNTE4MTAyLW0zL2xvY2F0aW9ucy91cy1jZW50cmFsMS9wdWJsaXNoZXJzL2dvb2dsZS9tb2RlbHMvZ2VtaW5pLTMuOC1mbGFzaA=='}}]}}",
+      "requests_attempted": 1,
+      "requests_allowed": 0,
+      "requests_blocked": 0,
+      "requests_error": 1,
+      "agent_steps": 0,
+      "tool_retries": 0,
+      "transport_retries": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "thinking_tokens": 0,
+      "total_tokens": 0,
+      "est_cost_usd": 0.0,
+      "latency": {
+        "mean_ms": null,
+        "p50_ms": null,
+        "p95_ms": null,
+        "p99_ms": null,
+        "min_ms": null,
+        "max_ms": null
+      },
+      "latency_total_ms": 850.187,
+      "budget_tokens": 5000,
+      "tokens_consumed": 0,
+      "budget_remaining": 5000,
+      "blocked_by_budget": false,
+      "http_status": null,
+      "enforcement_mode": "lab",
+      "native_token_policy_available": "unknown",
+      "alert_threshold_step": null,
+      "threshold_reached": false,
+      "blocked_at_step": null,
+      "tokens_at_block": null,
+      "enforced_by": null
+    }
+  ],
+  "output_dir": "/tmp/results/20261219T181506Z_live",
+  "collected_from": "gke-runner-exec"
+}

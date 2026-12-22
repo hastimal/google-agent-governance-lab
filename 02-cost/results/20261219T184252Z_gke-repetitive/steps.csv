@@ -1,0 +1,8 @@
+mode,scenario,step,status,tool,tool_status,input_tokens,output_tokens,thinking_tokens,step_tokens,cumulative_tokens,latency_ms,transport_retries,tool_retry,http_status,enforced_by,error,budget_tokens,tokens_consumed,budget_remaining,blocked_by_budget,enforcement_mode,native_token_policy_available
+governed,repetitive,1,ok,search_docs,ok,116,37,0,153,153,1408.122,0,False,200,,,5000,153,4847,False,lab,unknown
+governed,repetitive,2,ok,fetch_doc,ok,435,44,22,501,654,1842.585,0,False,200,,,5000,654,4346,False,lab,unknown
+governed,repetitive,3,ok,verify_fact,ok,779,36,131,946,1600,2672.574,0,False,200,,,5000,1600,3400,False,lab,unknown
+governed,repetitive,4,ok,verify_fact,ok,1115,37,104,1256,2856,3616.63,0,False,200,,,5000,2856,2144,False,lab,unknown
+governed,repetitive,5,ok,verify_fact,ok,1452,53,46,1551,4407,1476.288,0,False,200,,,5000,4407,593,False,lab,unknown
+governed,repetitive,6,ok,verify_fact,ok,1805,55,46,1906,6313,1081.604,0,False,200,,,5000,6313,0,False,lab,unknown
+governed,repetitive,7,blocked,,,0,0,0,0,6313,0.0,0,False,429,lab_budget_controller,"LAB budget controller: token pool exhausted (6313/5000); synthetic 429, not a Google Agent Gateway response",5000,6313,0,True,lab,unknown

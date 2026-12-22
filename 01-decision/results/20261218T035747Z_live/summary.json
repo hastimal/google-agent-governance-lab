@@ -1,0 +1,155 @@
+{
+  "experiment": "01-decision",
+  "timestamp_utc": "2026-12-18T03:57:47.934826+00:00",
+  "dry_run": false,
+  "dataset": "/Users/hastimal.jangid/Desktop/hmeb/GitHub/google-agent-governance-lab/01-decision/data/eval_set.jsonl",
+  "n_cases": 8,
+  "repeats": 1,
+  "concurrency": 1,
+  "environment": {
+    "python": "3.14.7",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "vertex_ai": true,
+    "location": "global",
+    "generative_model": "gemini-3.8-flash",
+    "adk_model": "gemini-3.8-flash",
+    "decision_model": "gemini-decision-2",
+    "thinking_level": "LOW"
+  },
+  "pricing_usd_per_m": {
+    "generative_input": 0.3,
+    "generative_output": 2.5,
+    "decision_input": 0.1
+  },
+  "summaries": {
+    "generative": {
+      "n": 8,
+      "accuracy": 1.0,
+      "macro_f1": 1.0,
+      "errors": 0,
+      "invalid_outputs": 0,
+      "latency": {
+        "mean_ms": 2665.938625,
+        "p50_ms": 2113.538,
+        "p95_ms": 5558.023500000001,
+        "p99_ms": 6759.971099999999,
+        "min_ms": 1652.603,
+        "max_ms": 7060.458
+      },
+      "tokens": {
+        "input_total": 4128,
+        "output_total": 160,
+        "thinking_total": 407,
+        "input_mean": 516.0,
+        "output_mean": 20.0,
+        "thinking_mean": 50.875
+      },
+      "confidence": {
+        "mean": 0.975,
+        "mean_when_correct": 0.975,
+        "mean_when_wrong": null,
+        "ece": 0.025000000000000022,
+        "brier": 0.0008500000000000015
+      },
+      "accuracy_by_category": {
+        "clear": 1.0
+      },
+      "confusion_matrix": {
+        "billing_agent": {
+          "billing_agent": 5
+        },
+        "refund_tool": {
+          "refund_tool": 3
+        }
+      },
+      "est_cost_usd": 0.0026559,
+      "model": "gemini-3.8-flash"
+    },
+    "adk": {
+      "n": 8,
+      "accuracy": 1.0,
+      "macro_f1": 1.0,
+      "errors": 0,
+      "invalid_outputs": 0,
+      "latency": {
+        "mean_ms": 7520.5475,
+        "p50_ms": 3103.6265000000003,
+        "p95_ms": 24981.16585000001,
+        "p99_ms": 31479.105969999993,
+        "min_ms": 2293.586,
+        "max_ms": 33103.591
+      },
+      "tokens": {
+        "input_total": 4408,
+        "output_total": 175,
+        "thinking_total": 286,
+        "input_mean": 551.0,
+        "output_mean": 21.875,
+        "thinking_mean": 35.75
+      },
+      "confidence": {
+        "mean": 0.975,
+        "mean_when_correct": 0.975,
+        "mean_when_wrong": null,
+        "ece": 0.025000000000000022,
+        "brier": 0.0008500000000000015
+      },
+      "accuracy_by_category": {
+        "clear": 1.0
+      },
+      "confusion_matrix": {
+        "billing_agent": {
+          "billing_agent": 5
+        },
+        "refund_tool": {
+          "refund_tool": 3
+        }
+      },
+      "est_cost_usd": 0.0024748999999999995,
+      "model": "gemini-3.8-flash"
+    },
+    "decision2": {
+      "n": 8,
+      "accuracy": 1.0,
+      "macro_f1": 1.0,
+      "errors": 0,
+      "invalid_outputs": 0,
+      "latency": {
+        "mean_ms": 261.14725,
+        "p50_ms": 258.9455,
+        "p95_ms": 297.65895,
+        "p99_ms": 298.37658999999996,
+        "min_ms": 216.51,
+        "max_ms": 298.556
+      },
+      "tokens": {
+        "input_total": 3376,
+        "output_total": 0,
+        "thinking_total": 0,
+        "input_mean": 422.0,
+        "output_mean": 0.0,
+        "thinking_mean": 0.0
+      },
+      "confidence": {
+        "mean": 0.9713450802558121,
+        "mean_when_correct": 0.9713450802558121,
+        "mean_when_wrong": null,
+        "ece": 0.02865491974418788,
+        "brier": 0.0011133852070283874
+      },
+      "accuracy_by_category": {
+        "clear": 1.0
+      },
+      "confusion_matrix": {
+        "billing_agent": {
+          "billing_agent": 5
+        },
+        "refund_tool": {
+          "refund_tool": 3
+        }
+      },
+      "est_cost_usd": 0.0003376,
+      "model": "gemini-decision-2"
+    }
+  }
+}

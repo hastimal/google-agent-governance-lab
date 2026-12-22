@@ -1,0 +1,7 @@
+mode,scenario,step,status,tool,tool_status,input_tokens,output_tokens,thinking_tokens,step_tokens,cumulative_tokens,latency_ms,transport_retries,tool_retry,http_status,enforced_by,error,budget_tokens,tokens_consumed,budget_remaining,blocked_by_budget,enforcement_mode,native_token_policy_available
+governed,runaway,1,ok,fetch_next_page,ok,114,39,29,182,182,4007.641,0,False,200,,,5000,182,4818,False,lab,unknown
+governed,runaway,2,ok,fetch_next_page,ok,672,43,58,773,955,9935.924,0,False,200,,,5000,955,4045,False,lab,unknown
+governed,runaway,3,ok,fetch_next_page,ok,1241,43,29,1313,2268,1514.997,0,False,200,,,5000,2268,2732,False,lab,unknown
+governed,runaway,4,ok,fetch_next_page,ok,1810,40,39,1889,4157,1636.111,0,False,200,,,5000,4157,843,False,lab,unknown
+governed,runaway,5,ok,fetch_next_page,ok,2376,41,37,2454,6611,1903.223,0,False,200,,,5000,6611,0,False,lab,unknown
+governed,runaway,6,blocked,,,0,0,0,0,6611,0.0,0,False,429,lab_budget_controller,"LAB budget controller: token pool exhausted (6611/5000); synthetic 429, not a Google Agent Gateway response",5000,6611,0,True,lab,unknown
