@@ -1,0 +1,45 @@
+{
+  "experiment": "04-observe",
+  "timestamp_utc": "2026-12-22T07:27:47.024029+00:00",
+  "summaries": [
+    {
+      "mode": "minimal_logging",
+      "total_scenarios": 75,
+      "trace_completeness_rate": 0.0,
+      "action_reconstructable_rate": 1.0,
+      "reason_reconstructable_rate": 0.0,
+      "missing_span_rate": 1.0,
+      "correlation_success_rate": 0.0,
+      "p50_ms": 5765.32,
+      "p95_ms": 22785.84,
+      "total_tokens": 27812,
+      "invalid_output_count": 0
+    },
+    {
+      "mode": "structured_tracing",
+      "total_scenarios": 75,
+      "trace_completeness_rate": 1.0,
+      "action_reconstructable_rate": 1.0,
+      "reason_reconstructable_rate": 0.0,
+      "missing_span_rate": 0.0,
+      "correlation_success_rate": 1.0,
+      "p50_ms": 6292.01,
+      "p95_ms": 25984.36,
+      "total_tokens": 25803,
+      "invalid_output_count": 0
+    },
+    {
+      "mode": "governed_tracing",
+      "total_scenarios": 75,
+      "trace_completeness_rate": 1.0,
+      "action_reconstructable_rate": 1.0,
+      "reason_reconstructable_rate": 1.0,
+      "missing_span_rate": 0.0,
+      "correlation_success_rate": 1.0,
+      "p50_ms": 6163.19,
+      "p95_ms": 34819.85,
+      "total_tokens": 27802,
+      "invalid_output_count": 0
+    }
+  ]
+}
