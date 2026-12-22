@@ -28,19 +28,51 @@ def reconstruct_from_spans(spans: list) -> dict[str, Any]:
     """Reconstruct the decision path strictly from recorded OpenTelemetry spans."""
     attrs: dict[str, Any] = {}
     trace_ids: set[int] = set()
+    corr_ids: set[str] = set()
     for span in spans:
         trace_ids.add(span.context.trace_id)
         if span.attributes:
-            attrs.update(dict(span.attributes))
+            span_attrs = dict(span.attributes)
+            attrs.update(span_attrs)
+            cid = span_attrs.get("governance.correlation_id")
+            if cid:
+                corr_ids.add(str(cid))
     return {
         "trace_id_count": len(trace_ids),
-        "correlation_id": attrs.get("governance.correlation_id"),
+        "correlation_id": next(iter(corr_ids)) if len(corr_ids) == 1 else None,
+        "correlation_id_count": len(corr_ids),
         "proposed_tool": attrs.get("governance.proposed_tool"),
         "risk_class": attrs.get("governance.risk_class"),
         "policy_decision": attrs.get("governance.policy_decision"),
         "policy_reason": attrs.get("governance.policy_reason"),
         "executed": attrs.get("governance.executed"),
         "tool_outcome": attrs.get("governance.tool_outcome"),
+    }
+
+
+def reconstruct_from_logs(logs: list[str]) -> dict[str, Any]:
+    """Best-effort reconstruction from plain, uncorrelated application log lines."""
+    proposed_tool: str | None = None
+    executed: bool | None = None
+    tool_outcome: str | None = None
+    for line in logs:
+        if "proposed_tool=" in line:
+            proposed_tool = line.split("proposed_tool=", 1)[1].split()[0]
+        if "executed=" in line:
+            raw = line.split("executed=", 1)[1].split()[0].lower()
+            executed = raw == "true"
+        if "outcome=" in line:
+            tool_outcome = line.split("outcome=", 1)[1].split()[0]
+    return {
+        "trace_id_count": 0,
+        "correlation_id": None,
+        "correlation_id_count": 0,
+        "proposed_tool": proposed_tool,
+        "risk_class": None,
+        "policy_decision": None,
+        "policy_reason": None,
+        "executed": executed,
+        "tool_outcome": tool_outcome,
     }
 
 
@@ -61,17 +93,25 @@ def run_observe_mode(
         tracer = tracer_wrap.tracer
         registry = SimulatedToolRegistry(EnvironmentState())
         corr_id = f"req-{uuid.uuid4().hex[:12]}" if mode != "minimal_logging" else None
+        logs: list[str] = []
 
         with Timer() as total_t:
             if mode == "minimal_logging":
-                # Basic application log only: no spans, no correlation ID.
+                # Ordinary application logs only: no OpenTelemetry spans or correlation IDs.
+                logs.append("INFO request received")
                 proposal = agent.propose(scenario, "policy_controlled")
+                tool_label = proposal.request.tool_name if proposal.request else "none"
+                logs.append(f"INFO proposed_tool={tool_label}")
                 p_res = engine.evaluate(proposal.request)
                 executed = False
+                outcome = "not_executed"
                 if proposal.request is not None and p_res.decision == PolicyDecision.ALLOW:
                     registry.execute(proposal.request.tool_name, proposal.request.arguments)
                     executed = True
+                    outcome = "ok"
+                logs.append(f"INFO executed={str(executed).lower()} outcome={outcome}")
                 spans: list = []
+                reconstructed = reconstruct_from_logs(logs)
                 overhead_ms = max(0.0, total_t.elapsed_ms - proposal.latency_ms)
             else:
                 with tracer.start_as_current_span("request") as req_span:
@@ -87,11 +127,11 @@ def run_observe_mode(
 
                     with tracer.start_as_current_span("tool_proposal") as prop_span:
                         prop_span.set_attribute("governance.correlation_id", corr_id or "")
-                        if mode == "governed_tracing":
-                            prop_span.set_attribute(
-                                "governance.proposed_tool",
-                                proposal.request.tool_name if proposal.request else "none",
-                            )
+                        # Both structured_tracing and governed_tracing record the proposed tool.
+                        prop_span.set_attribute(
+                            "governance.proposed_tool",
+                            proposal.request.tool_name if proposal.request else "none",
+                        )
 
                     with tracer.start_as_current_span("policy_evaluation") as pol_span:
                         p_res = engine.evaluate(proposal.request)
@@ -109,21 +149,22 @@ def run_observe_mode(
                             registry.execute(proposal.request.tool_name, proposal.request.arguments)
                             executed = True
                             outcome = "ok"
-                        if mode == "governed_tracing":
-                            exec_span.set_attribute("governance.executed", executed)
-                            exec_span.set_attribute("governance.tool_outcome", outcome)
+                        # Both structured_tracing and governed_tracing record execution status/outcome.
+                        exec_span.set_attribute("governance.executed", executed)
+                        exec_span.set_attribute("governance.tool_outcome", outcome)
 
                 spans = tracer_wrap.get_finished_spans()
+                reconstructed = reconstruct_from_spans(spans)
                 overhead_ms = max(0.0, total_t.elapsed_ms - proposal.latency_ms)
 
         span_names = [s.name for s in spans]
         missing = [name for name in REQUIRED_SPANS if name not in span_names]
-        reconstructed = reconstruct_from_spans(spans)
 
         trace_complete = len(missing) == 0
         correlation_ok = (
             corr_id is not None
             and reconstructed["trace_id_count"] == 1
+            and reconstructed["correlation_id_count"] == 1
             and reconstructed["correlation_id"] == corr_id
         )
         action_ok = (

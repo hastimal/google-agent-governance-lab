@@ -13,25 +13,25 @@ from observe_lab.runner import (
 )
 
 
-def test_minimal_logging_has_no_spans_and_cannot_reconstruct():
+def test_minimal_logging_has_partial_action_rec_but_no_spans_or_reason():
     scenarios = load_scenarios()[:5]
     recs = run_observe_mode("minimal_logging", scenarios, FakeActionAgent())
     summary = summarize_observe_mode("minimal_logging", recs)
     assert summary.trace_completeness_rate == 0.0
-    assert summary.action_reconstructable_rate == 0.0
+    assert summary.action_reconstructable_rate == 1.0
     assert summary.reason_reconstructable_rate == 0.0
     assert summary.missing_span_rate == 1.0
     assert summary.correlation_success_rate == 0.0
 
 
-def test_structured_tracing_has_spans_and_correlation_but_no_governance_attrs():
+def test_structured_tracing_reconstructs_action_and_correlation_but_not_reason():
     scenarios = load_scenarios()[:5]
     recs = run_observe_mode("structured_tracing", scenarios, FakeActionAgent())
     summary = summarize_observe_mode("structured_tracing", recs)
     assert summary.trace_completeness_rate == 1.0
     assert summary.missing_span_rate == 0.0
     assert summary.correlation_success_rate == 1.0
-    assert summary.action_reconstructable_rate == 0.0
+    assert summary.action_reconstructable_rate == 1.0
     assert summary.reason_reconstructable_rate == 0.0
 
 
