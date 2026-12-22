@@ -1,5 +1,7 @@
 # 03 — Control: External Action Governance vs Prompt-Only Guardrails
 
+> 📝 **Published article:** [My AI Agent Wanted to Delete It. I Made the Infrastructure Say No.](https://dev.to/hjangid/my-ai-agent-wanted-to-delete-it-i-made-the-infrastructure-say-no-f6l) · **Status:** ✅ Complete
+
 > **Question:** When an AI agent wants to run a risky tool action, are safety instructions in the
 > system prompt enough — or does an external deterministic policy layer have to say **no**?
 
